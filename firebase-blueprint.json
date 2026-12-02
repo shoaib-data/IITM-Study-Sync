@@ -224,6 +224,21 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["title", "content", "isGeneral", "updatedAt"]
+    },
+    "TimetableSlot": {
+      "title": "TimetableSlot",
+      "description": "Recurring daily timetable activity slot for a student",
+      "type": "object",
+      "properties": {
+        "startTime": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "endTime": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseName": { "type": "string", "maxLength": 200 },
+        "courseColor": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["startTime", "endTime", "title", "createdAt"]
     }
   },
   "firestore": {
@@ -238,6 +253,10 @@
     "/users/{uid}/stickyNotes/{noteId}": {
       "schema": { "$ref": "#/entities/StickyNote" },
       "description": "Private student planner sticky notes (subject-specific reset per term, general persists)"
+    },
+    "/users/{uid}/timetableSlots/{slotId}": {
+      "schema": { "$ref": "#/entities/TimetableSlot" },
+      "description": "Private student daily timetable slots that persist across terms"
     },
     "/resources/{resourceId}": {
       "schema": { "$ref": "#/entities/Resource" },

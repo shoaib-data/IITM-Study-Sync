@@ -30,6 +30,7 @@ import {
   UserTask,
   StudyLogEntry,
   StickyNote,
+  TimetableSlot,
 } from '../types';
 import { INITIAL_COURSE_CATALOG, INITIAL_CALENDAR_TERMS, COURSE_COLORS } from './constants';
 
@@ -1345,6 +1346,116 @@ export async function resetTermStickyNotes(
   }
 }
 
+// --- Daily Timetable ---
 
+export function subscribeUserTimetableSlots(
+  uid: string,
+  callback: (slots: TimetableSlot[]) => void
+): () => void {
+  const path = `users/${uid}/timetableSlots`;
+  const slotsRef = collection(db, 'users', uid, 'timetableSlots');
+  return onSnapshot(
+    slotsRef,
+    (snapshot) => {
+      const slots: TimetableSlot[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() as Omit<TimetableSlot, 'id'>;
+        slots.push({
+          id: docSnap.id,
+          ...data,
+        });
+      });
+      // Sort chronologically by startTime, then endTime, then createdAt
+      slots.sort((a, b) => {
+        const startCmp = (a.startTime || '').localeCompare(b.startTime || '');
+        if (startCmp !== 0) return startCmp;
+        const endCmp = (a.endTime || '').localeCompare(b.endTime || '');
+        if (endCmp !== 0) return endCmp;
+        return (a.createdAt || '').localeCompare(b.createdAt || '');
+      });
+      callback(slots);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
 
+export async function addTimetableSlot(
+  uid: string,
+  slot: Omit<TimetableSlot, 'id'>
+): Promise<string> {
+  const path = `users/${uid}/timetableSlots`;
+  try {
+    const slotsRef = collection(db, 'users', uid, 'timetableSlots');
+    const newDocRef = doc(slotsRef);
+    const cleaned = removeUndefinedFields({
+      startTime: slot.startTime,
+      endTime: slot.endTime,
+      title: slot.title.trim().slice(0, 100),
+      courseId: slot.courseId ? slot.courseId.slice(0, 128) : undefined,
+      courseName: slot.courseName ? slot.courseName.slice(0, 200) : undefined,
+      courseColor: slot.courseColor ? slot.courseColor.slice(0, 32) : undefined,
+      createdAt: slot.createdAt || new Date().toISOString(),
+    });
+    await setDoc(newDocRef, cleaned);
+    return newDocRef.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+    throw err;
+  }
+}
 
+export async function updateTimetableSlot(
+  uid: string,
+  slotId: string,
+  slot: Omit<TimetableSlot, 'id'>
+): Promise<void> {
+  const path = `users/${uid}/timetableSlots/${slotId}`;
+  try {
+    const slotRef = doc(db, 'users', uid, 'timetableSlots', slotId);
+    const cleaned = removeUndefinedFields({
+      startTime: slot.startTime,
+      endTime: slot.endTime,
+      title: slot.title.trim().slice(0, 100),
+      courseId: slot.courseId ? slot.courseId.slice(0, 128) : undefined,
+      courseName: slot.courseName ? slot.courseName.slice(0, 200) : undefined,
+      courseColor: slot.courseColor ? slot.courseColor.slice(0, 32) : undefined,
+      createdAt: slot.createdAt || new Date().toISOString(),
+    });
+    await setDoc(slotRef, cleaned);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+    throw err;
+  }
+}
+
+export async function deleteTimetableSlot(uid: string, slotId: string): Promise<void> {
+  const path = `users/${uid}/timetableSlots/${slotId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'timetableSlots', slotId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function clearUserTimetableSlots(uid: string): Promise<void> {
+  const path = `users/${uid}/timetableSlots`;
+  try {
+    const slotsRef = collection(db, 'users', uid, 'timetableSlots');
+    const snap = await getDocs(slotsRef);
+    if (snap.empty) return;
+
+    const docs = snap.docs;
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < docs.length; i += CHUNK_SIZE) {
+      const delBatch = writeBatch(db);
+      docs.slice(i, i + CHUNK_SIZE).forEach((d) => {
+        delBatch.delete(d.ref);
+      });
+      await delBatch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}

@@ -12,8 +12,13 @@ import {
   subscribeUserStudyLogs,
   addStudyLogEntry,
   deleteStudyLogEntry,
+  subscribeUserTimetableSlots,
+  addTimetableSlot,
+  updateTimetableSlot,
+  deleteTimetableSlot,
+  clearUserTimetableSlots,
 } from '../lib/firestoreService';
-import { UserTerm, UserCourse, CalendarTerm, UserProfile, UserTask, StudyLogEntry } from '../types';
+import { UserTerm, UserCourse, CalendarTerm, UserProfile, UserTask, StudyLogEntry, TimetableSlot } from '../types';
 import { calculateTermWeek, formatDateString, getTodayIST, getMsUntilNextMidnightIST } from '../lib/dateUtils';
 import { ChecklistIconToggle } from './ChecklistIconToggle';
 import { CourseActionMenu } from './CourseActionMenu';
@@ -22,6 +27,7 @@ import { UserAvatar } from './UserAvatar';
 import { ExamCountdownCard } from './ExamCountdownCard';
 import { TodayTasksCard } from './TodayTasksCard';
 import { StudyLogCard } from './StudyLogCard';
+import { DailyTimetableCard } from './DailyTimetableCard';
 import {
   Calendar as CalendarIcon,
   ChevronRight,
@@ -69,9 +75,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [loadingFriends, setLoadingFriends] = useState(false);
   const [courseToReplace, setCourseToReplace] = useState<UserCourse | null>(null);
 
-  // Today's tasks state & IST date tracker
+  // Today's tasks, study logs, timetable slots, & IST date tracker
   const [tasks, setTasks] = useState<UserTask[]>([]);
   const [studyLogs, setStudyLogs] = useState<StudyLogEntry[]>([]);
+  const [timetableSlots, setTimetableSlots] = useState<TimetableSlot[]>([]);
   const [todayIST, setTodayIST] = useState<string>(() => getTodayIST());
 
   // Keep today's date fresh in IST and recompute at midnight IST if tab stays open
@@ -207,6 +214,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       triggerSaved();
     } catch (err) {
       triggerError('Failed to delete study entry');
+      console.error(err);
+    }
+  };
+
+  // Subscribe to persistent Daily Timetable slots (preserved across terms)
+  useEffect(() => {
+    if (!currentUser) {
+      setTimetableSlots([]);
+      return;
+    }
+    const unsubSlots = subscribeUserTimetableSlots(currentUser.uid, (slotList) => {
+      setTimetableSlots(slotList);
+    });
+    return () => unsubSlots();
+  }, [currentUser]);
+
+  const handleAddTimetableSlot = async (slot: Omit<TimetableSlot, 'id'>) => {
+    if (!currentUser) return;
+    triggerSaving();
+    try {
+      await addTimetableSlot(currentUser.uid, slot);
+      triggerSaved();
+    } catch (err) {
+      triggerError('Failed to add timetable slot');
+      console.error(err);
+    }
+  };
+
+  const handleUpdateTimetableSlot = async (slotId: string, slot: Omit<TimetableSlot, 'id'>) => {
+    if (!currentUser) return;
+    triggerSaving();
+    try {
+      await updateTimetableSlot(currentUser.uid, slotId, slot);
+      triggerSaved();
+    } catch (err) {
+      triggerError('Failed to update timetable slot');
+      console.error(err);
+    }
+  };
+
+  const handleDeleteTimetableSlot = async (slotId: string) => {
+    if (!currentUser) return;
+    triggerSaving();
+    try {
+      await deleteTimetableSlot(currentUser.uid, slotId);
+      triggerSaved();
+    } catch (err) {
+      triggerError('Failed to delete timetable slot');
+      console.error(err);
+    }
+  };
+
+  const handleClearAllTimetableSlots = async () => {
+    if (!currentUser) return;
+    triggerSaving();
+    try {
+      await clearUserTimetableSlots(currentUser.uid);
+      triggerSaved();
+    } catch (err) {
+      triggerError('Failed to clear timetable slots');
       console.error(err);
     }
   };
@@ -402,13 +469,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           {/* Left Column: This Week's Courses & 3 Checklist Icons */}
           <div className="lg:col-span-2 space-y-4">
-            {/* On narrow screens, stack Exam Countdown & Today's tasks above the checklist */}
+            {/* On narrow screens, stack Exam Countdown, Today's tasks, & Daily Timetable above the checklist */}
             <div className="block lg:hidden space-y-4">
               <ExamCountdownCard calendar={matchedCalendar} />
               <TodayTasksCard
                 tasks={todayTasks}
                 onToggleTask={handleToggleTodayTask}
                 onNavigateToPlanner={onNavigateToPlanner}
+              />
+              <DailyTimetableCard
+                slots={timetableSlots}
+                courses={courses}
+                onAddSlot={handleAddTimetableSlot}
+                onUpdateSlot={handleUpdateTimetableSlot}
+                onDeleteSlot={handleDeleteTimetableSlot}
+                onClearAll={handleClearAllTimetableSlots}
               />
             </div>
 
@@ -605,12 +680,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <ExamCountdownCard calendar={matchedCalendar} />
             </div>
 
-            {/* Today's tasks card (placed between Exam Countdown and Friends' Progress) */}
+            {/* Today's tasks card (placed between Exam Countdown and Daily Timetable) */}
             <div className="hidden lg:block">
               <TodayTasksCard
                 tasks={todayTasks}
                 onToggleTask={handleToggleTodayTask}
                 onNavigateToPlanner={onNavigateToPlanner}
+              />
+            </div>
+
+            {/* Daily Timetable card (placed below Today's tasks and above Friends' Progress) */}
+            <div className="hidden lg:block">
+              <DailyTimetableCard
+                slots={timetableSlots}
+                courses={courses}
+                onAddSlot={handleAddTimetableSlot}
+                onUpdateSlot={handleUpdateTimetableSlot}
+                onDeleteSlot={handleDeleteTimetableSlot}
+                onClearAll={handleClearAllTimetableSlots}
               />
             </div>
 

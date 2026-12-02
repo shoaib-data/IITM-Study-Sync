@@ -229,3 +229,15 @@ export interface StickyNote {
   color?: string;
   updatedAt: string;
 }
+
+export interface TimetableSlot {
+  id: string;
+  startTime: string; // "HH:MM" 24h format, e.g. "16:00"
+  endTime: string;   // "HH:MM" 24h format, e.g. "18:00"
+  title: string;     // Activity label, max 100 chars
+  courseId?: string;
+  courseName?: string;
+  courseColor?: string;
+  createdAt: string;
+}
+
