@@ -18,6 +18,9 @@
           "description": "Current academic level"
         },
         "isAdmin": { "type": "boolean", "description": "True only for hardcoded admin email" },
+        "targetCgpa": { "type": "number", "description": "Student target CGPA goal (default 8.5)" },
+        "termTargetCgpa": { "type": "number", "description": "Student target CGPA after the current active term" },
+        "totalCredits": { "type": "number", "description": "Total degree credits (default 142)" },
         "createdAt": { "type": "string", "description": "ISO timestamp" },
         "updatedAt": { "type": "string", "description": "ISO timestamp" }
       },
@@ -38,6 +41,7 @@
           "type": "string",
           "enum": ["exam", "project"]
         },
+        "credits": { "type": "number", "description": "Credit weight of course (default 4)" },
         "examComponents": {
           "type": "object",
           "description": "Exam structure: quiz1, quiz2, endTerm, oppeCount (0, 1, or 2)"
@@ -92,6 +96,7 @@
         "name": { "type": "string", "description": "Course name" },
         "level": { "type": "string" },
         "assessmentType": { "type": "string", "enum": ["exam", "project"] },
+        "credits": { "type": "number", "description": "Course credit weight (default 4)" },
         "color": { "type": "string", "description": "Visual accent color hex" },
         "scores": { "type": "object", "description": "Component scores map" },
         "weeklyProgress": { "type": "object", "description": "week1 through week12 progress map" }
@@ -239,9 +244,23 @@
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["startTime", "endTime", "title", "createdAt"]
+    },
+    "GradingConfig": {
+      "title": "GradingConfig",
+      "description": "Global admin-editable grade points table and counts-toward-CGPA flags",
+      "type": "object",
+      "properties": {
+        "grades": { "type": "object", "description": "Map of grade letter (S, A, B, C, D, E, I) to { points: number, counts: boolean }" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["grades"]
     }
   },
   "firestore": {
+    "/config/{docId}": {
+      "schema": { "$ref": "#/entities/GradingConfig" },
+      "description": "Global grading configuration readable by signed-in users and writable only by admin"
+    },
     "/users/{uid}/tasks/{taskId}": {
       "schema": { "$ref": "#/entities/UserTask" },
       "description": "Private student planner task documents"

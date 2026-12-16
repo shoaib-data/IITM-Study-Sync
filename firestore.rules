@@ -48,6 +48,30 @@ service cloud.firestore {
         (!('courseColor' in data) || (data.courseColor is string && data.courseColor.size() <= 32));
     }
 
+    function isValidGradeEntry(entry) {
+      return entry is map &&
+        entry.keys().hasAll(['points', 'counts']) &&
+        entry.keys().hasOnly(['points', 'counts']) &&
+        entry.points is number && entry.points >= 0 && entry.points <= 20 &&
+        entry.counts is bool;
+    }
+
+    function isValidGradingConfig(data) {
+      return data.keys().hasAll(['grades']) &&
+        data.keys().hasOnly(['grades', 'updatedAt']) &&
+        data.grades is map &&
+        data.grades.keys().hasAll(['S', 'A', 'B', 'C', 'D', 'E', 'I']) &&
+        data.grades.keys().hasOnly(['S', 'A', 'B', 'C', 'D', 'E', 'I']) &&
+        isValidGradeEntry(data.grades.S) &&
+        isValidGradeEntry(data.grades.A) &&
+        isValidGradeEntry(data.grades.B) &&
+        isValidGradeEntry(data.grades.C) &&
+        isValidGradeEntry(data.grades.D) &&
+        isValidGradeEntry(data.grades.E) &&
+        isValidGradeEntry(data.grades.I) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
     // Default deny all
     match /{document=**} {
       allow read, write: if false;
@@ -174,6 +198,13 @@ service cloud.firestore {
     match /resources/{resourceId} {
       allow read: if isSignedIn();
       allow write: if isAdmin();
+    }
+
+    // Global config collection (e.g., config/grading): readable by signed-in users, writable only by admin
+    match /config/{docId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() && docId == 'grading' && isValidGradingConfig(request.resource.data);
+      allow delete: if isAdmin();
     }
   }
 }

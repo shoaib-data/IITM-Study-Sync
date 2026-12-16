@@ -31,8 +31,9 @@ import {
   StudyLogEntry,
   StickyNote,
   TimetableSlot,
+  GradingConfig,
 } from '../types';
-import { INITIAL_COURSE_CATALOG, INITIAL_CALENDAR_TERMS, COURSE_COLORS } from './constants';
+import { INITIAL_COURSE_CATALOG, INITIAL_CALENDAR_TERMS, COURSE_COLORS, DEFAULT_GRADING_CONFIG } from './constants';
 
 /**
  * Recursively removes all undefined values from an object or array.
@@ -141,6 +142,8 @@ export async function ensureUserProfile(
       friends: [],
       level: defaultLevel,
       isAdmin: checkIsAdmin(authUser.email),
+      targetCgpa: 8.5,
+      totalCredits: 142,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -228,6 +231,39 @@ export async function updateUserDisplayName(uid: string, name: string): Promise<
   }
 }
 
+export async function updateUserCgpaSettings(
+  uid: string,
+  settings: { targetCgpa: number; totalCredits: number }
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), removeUndefinedFields({
+      targetCgpa: settings.targetCgpa,
+      totalCredits: settings.totalCredits,
+      updatedAt: new Date().toISOString(),
+    }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+    throw err;
+  }
+}
+
+export async function updateUserTermTargetCgpa(
+  uid: string,
+  termTargetCgpa: number
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), removeUndefinedFields({
+      termTargetCgpa,
+      updatedAt: new Date().toISOString(),
+    }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+    throw err;
+  }
+}
+
 // --- Course Catalog (Admin Managed, Read-Only for others) ---
 
 export function subscribeCourseCatalog(callback: (courses: CourseCatalogItem[]) => void) {
@@ -237,7 +273,12 @@ export function subscribeCourseCatalog(callback: (courses: CourseCatalogItem[]) 
     async (snap) => {
       const courses: CourseCatalogItem[] = [];
       snap.forEach((d) => {
-        courses.push({ id: d.id, ...(d.data() as Omit<CourseCatalogItem, 'id'>) });
+        const data = d.data() as Omit<CourseCatalogItem, 'id'>;
+        courses.push({
+          id: d.id,
+          ...data,
+          credits: typeof data.credits === 'number' && !Number.isNaN(data.credits) ? data.credits : 4,
+        });
       });
       callback(courses);
     },
@@ -275,6 +316,7 @@ export async function addCatalogCourse(course: Omit<CourseCatalogItem, 'id'>): P
     const ref = doc(collection(db, 'courseCatalog'));
     await setDoc(ref, removeUndefinedFields({
       ...course,
+      credits: typeof course.credits === 'number' && !Number.isNaN(course.credits) ? course.credits : 4,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     }));
@@ -289,6 +331,12 @@ export async function updateCatalogCourse(id: string, course: Partial<CourseCata
   try {
     await updateDoc(doc(db, 'courseCatalog', id), removeUndefinedFields({
       ...course,
+      credits:
+        course.credits !== undefined
+          ? typeof course.credits === 'number' && !Number.isNaN(course.credits)
+            ? course.credits
+            : 4
+          : undefined,
       updatedAt: new Date().toISOString(),
     }));
   } catch (err) {
@@ -520,6 +568,7 @@ export async function startNewTerm(
         name: catCourse.name,
         level: catCourse.level,
         assessmentType: catCourse.assessmentType,
+        credits: typeof catCourse.credits === 'number' && !Number.isNaN(catCourse.credits) ? catCourse.credits : 4,
         color: COURSE_COLORS[index % COURSE_COLORS.length],
         scores: {},
         weeklyProgress: defaultWeeklyProgress,
@@ -617,6 +666,7 @@ export async function replaceUserCourse(
       name: newCourse.name,
       level: newCourse.level,
       assessmentType: newCourse.assessmentType,
+      credits: typeof newCourse.credits === 'number' && !Number.isNaN(newCourse.credits) ? newCourse.credits : 4,
       color: existingColor || COURSE_COLORS[Math.floor(Math.random() * COURSE_COLORS.length)],
       scores: {},
       weeklyProgress: defaultWeeklyProgress,
@@ -663,6 +713,7 @@ export interface BackfillCourseInput {
   courseId?: string;
   level: UserLevel;
   assessmentType: AssessmentType;
+  credits: number;
   finalGrade: FinalGrade;
   scores?: CourseScores;
   examComponents?: any;
@@ -707,6 +758,7 @@ export async function backfillPastTerm(
         name: c.name,
         level: c.level,
         assessmentType: c.assessmentType,
+        credits: typeof c.credits === 'number' && !Number.isNaN(c.credits) ? c.credits : 4,
         color: COURSE_COLORS[index % COURSE_COLORS.length],
         finalGrade: c.finalGrade,
         scores: c.scores || {},
@@ -1459,3 +1511,48 @@ export async function clearUserTimetableSlots(uid: string): Promise<void> {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
+
+// --- Global Grading Config (config/grading) ---
+
+export function subscribeGradingConfig(
+  callback: (config: GradingConfig) => void
+): () => void {
+  const path = 'config/grading';
+  const ref = doc(db, 'config', 'grading');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (snap.exists()) {
+        const data = snap.data() as Partial<GradingConfig>;
+        callback({
+          grades: {
+            ...DEFAULT_GRADING_CONFIG.grades,
+            ...(data.grades || {}),
+          },
+          updatedAt: data.updatedAt,
+        });
+      } else {
+        callback(DEFAULT_GRADING_CONFIG);
+      }
+    },
+    (err) => {
+      console.warn('Could not subscribe to config/grading, using defaults:', err);
+      callback(DEFAULT_GRADING_CONFIG);
+    }
+  );
+}
+
+export async function saveGradingConfig(config: GradingConfig): Promise<void> {
+  const path = 'config/grading';
+  try {
+    const ref = doc(db, 'config', 'grading');
+    await setDoc(ref, {
+      grades: config.grades,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    throw err;
+  }
+}
+

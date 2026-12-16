@@ -35,6 +35,7 @@ interface DraftCourse {
   name: string;
   level: UserLevel;
   assessmentType: AssessmentType;
+  credits: number;
   finalGrade: FinalGrade;
   showScores: boolean;
   scores: {
@@ -72,6 +73,7 @@ export const AddPastTermModal: React.FC<AddPastTermModalProps> = ({
       name: '',
       level: userProfile?.level || 'Foundation',
       assessmentType: 'exam',
+      credits: 4,
       finalGrade: 'S',
       showScores: false,
       scores: {},
@@ -105,6 +107,7 @@ export const AddPastTermModal: React.FC<AddPastTermModalProps> = ({
         name: '',
         level: userProfile?.level || 'Foundation',
         assessmentType: 'exam',
+        credits: 4,
         finalGrade: 'A',
         showScores: false,
         scores: {},
@@ -129,6 +132,8 @@ export const AddPastTermModal: React.FC<AddPastTermModalProps> = ({
         name: found.name,
         level: found.level,
         assessmentType: found.assessmentType,
+        credits:
+          typeof found.credits === 'number' && !Number.isNaN(found.credits) ? found.credits : 4,
       };
       return copy;
     });
@@ -193,6 +198,10 @@ export const AddPastTermModal: React.FC<AddPastTermModalProps> = ({
         setErrorMsg(`Please select a Final Grade for "${c.name}".`);
         return;
       }
+      if (typeof c.credits !== 'number' || Number.isNaN(c.credits) || c.credits < 0 || c.credits > 20) {
+        setErrorMsg(`Please enter valid credits (0–20) for "${c.name}".`);
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -216,6 +225,7 @@ export const AddPastTermModal: React.FC<AddPastTermModalProps> = ({
           courseId: c.catalogCourseId || undefined,
           level: c.level,
           assessmentType: c.assessmentType,
+          credits: c.credits,
           finalGrade: c.finalGrade,
           scores: Object.keys(itemScores).length > 0 ? itemScores : undefined,
           examComponents: catItem?.examComponents || { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
@@ -434,27 +444,47 @@ export const AddPastTermModal: React.FC<AddPastTermModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Course Name Selection or Input */}
+                  {/* Course Name Selection or Input + Credits */}
                   {course.source === 'catalog' ? (
-                    <div>
-                      <label className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 block mb-1">
-                        Select Course from Catalog:
-                      </label>
-                      <select
-                        value={course.catalogCourseId}
-                        onChange={(e) => handleCatalogSelect(idx, e.target.value)}
-                        className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-500"
-                      >
-                        <option value="">-- Choose a Catalog Course --</option>
-                        {catalog.map((cat) => (
-                          <option key={cat.id} value={cat.id}>
-                            [{cat.level}] {cat.name} ({cat.assessmentType})
-                          </option>
-                        ))}
-                      </select>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <div className="sm:col-span-3">
+                        <label className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 block mb-1">
+                          Select Course from Catalog:
+                        </label>
+                        <select
+                          value={course.catalogCourseId}
+                          onChange={(e) => handleCatalogSelect(idx, e.target.value)}
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-500"
+                        >
+                          <option value="">-- Choose a Catalog Course --</option>
+                          {catalog.map((cat) => (
+                            <option key={cat.id} value={cat.id}>
+                              [{cat.level}] {cat.name} ({cat.credits ?? 4} cr)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 block mb-1">
+                          Credits *
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={20}
+                          step={1}
+                          required
+                          value={course.credits}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value);
+                            updateCourseField(idx, 'credits', Number.isNaN(val) ? 0 : val);
+                          }}
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 tabular-nums focus:outline-hidden focus:ring-2 focus:ring-zinc-500"
+                        />
+                      </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                       <div className="sm:col-span-2">
                         <label className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 block mb-1">
                           Course Title:
@@ -482,6 +512,24 @@ export const AddPastTermModal: React.FC<AddPastTermModalProps> = ({
                             </option>
                           ))}
                         </select>
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 block mb-1">
+                          Credits *
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={20}
+                          step={1}
+                          required
+                          value={course.credits}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value);
+                            updateCourseField(idx, 'credits', Number.isNaN(val) ? 0 : val);
+                          }}
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 tabular-nums focus:outline-hidden focus:ring-2 focus:ring-zinc-500"
+                        />
                       </div>
                     </div>
                   )}

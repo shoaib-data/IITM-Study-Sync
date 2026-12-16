@@ -10,8 +10,20 @@ import {
   updateCourseFinalGrade,
   deleteUserTerm,
   deleteUserCourse,
+  subscribeCourseCatalog,
+  subscribeGradingConfig,
 } from '../lib/firestoreService';
-import { UserTerm, UserCourse, CalendarTerm, FinalGrade, StudyLogEntry } from '../types';
+import {
+  UserTerm,
+  UserCourse,
+  CalendarTerm,
+  FinalGrade,
+  StudyLogEntry,
+  CourseCatalogItem,
+  GradingConfig,
+} from '../types';
+import { DEFAULT_GRADING_CONFIG } from '../lib/constants';
+import { computeCgpaSummary, makeAttemptKey, resolveCourseCredits } from '../lib/cgpaUtils';
 import { getTodayIST } from '../lib/dateUtils';
 import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -26,14 +38,13 @@ import {
   History,
   Plus,
   Trash2,
-  Calendar,
   AlertTriangle,
   BookOpenCheck,
   Filter,
 } from 'lucide-react';
 
 export const CourseHistoryView: React.FC = () => {
-  const { currentUser } = useAuth();
+  const { currentUser, userProfile } = useAuth();
   const { triggerSaving, triggerSaved, triggerError } = useSaveStatus();
 
   const [activeSubTab, setActiveSubTab] = useState<'study' | 'course'>('study');
@@ -44,6 +55,8 @@ export const CourseHistoryView: React.FC = () => {
 
   const [archivedTerms, setArchivedTerms] = useState<UserTerm[]>([]);
   const [calendarTerms, setCalendarTerms] = useState<CalendarTerm[]>([]);
+  const [catalog, setCatalog] = useState<CourseCatalogItem[]>([]);
+  const [gradingConfig, setGradingConfig] = useState<GradingConfig>(DEFAULT_GRADING_CONFIG);
   const [termCoursesMap, setTermCoursesMap] = useState<Record<string, UserCourse[]>>({});
   const [expandedTermId, setExpandedTermId] = useState<string | null>(null);
   const [loadingCourses, setLoadingCourses] = useState<Record<string, boolean>>({});
@@ -133,37 +146,97 @@ export const CourseHistoryView: React.FC = () => {
     }
   };
 
-  // Subscribe to calendar terms
+  // Subscribe to calendar terms, course catalog, and global grading config
   useEffect(() => {
-    const unsub = subscribeCalendarTerms(setCalendarTerms);
-    return () => unsub();
+    const unsubCal = subscribeCalendarTerms(setCalendarTerms);
+    const unsubCat = subscribeCourseCatalog(setCatalog);
+    const unsubGrading = subscribeGradingConfig(setGradingConfig);
+    return () => {
+      unsubCal();
+      unsubCat();
+      unsubGrading();
+    };
   }, []);
 
-  // Load courses when a term is expanded
+  // Eagerly load courses for all archived terms (for CGPA calculation and Superseded badges)
   useEffect(() => {
-    if (!currentUser || !expandedTermId) return;
-    if (termCoursesMap[expandedTermId]) return;
+    if (!currentUser || archivedTerms.length === 0) return;
+    const missing = archivedTerms.filter((t) => termCoursesMap[t.termId] === undefined);
+    if (missing.length === 0) return;
 
-    const fetchTermCourses = async () => {
-      setLoadingCourses((prev) => ({ ...prev, [expandedTermId]: true }));
-      try {
-        const snap = await getDocs(
-          collection(db, 'users', currentUser.uid, 'terms', expandedTermId, 'courses')
-        );
-        const courses: UserCourse[] = [];
-        snap.forEach((d) => {
-          courses.push({ id: d.id, ...(d.data() as Omit<UserCourse, 'id'>) });
+    let cancelled = false;
+    const fetchAllMissing = async () => {
+      setLoadingCourses((prev) => {
+        const next = { ...prev };
+        missing.forEach((t) => {
+          next[t.termId] = true;
         });
-        setTermCoursesMap((prev) => ({ ...prev, [expandedTermId]: courses }));
+        return next;
+      });
+
+      try {
+        const entries = await Promise.all(
+          missing.map(async (t) => {
+            const snap = await getDocs(
+              collection(db, 'users', currentUser.uid, 'terms', t.termId, 'courses')
+            );
+            const courses: UserCourse[] = [];
+            snap.forEach((d) => {
+              const data = d.data() as Omit<UserCourse, 'id'>;
+              if (data.status !== 'dropped') {
+                courses.push({ id: d.id, ...data });
+              }
+            });
+            return [t.termId, courses] as const;
+          })
+        );
+        if (!cancelled) {
+          setTermCoursesMap((prev) => {
+            const next = { ...prev };
+            entries.forEach(([tid, list]) => {
+              next[tid] = list;
+            });
+            return next;
+          });
+        }
       } catch (err) {
         console.error('Error fetching archived term courses:', err);
       } finally {
-        setLoadingCourses((prev) => ({ ...prev, [expandedTermId]: false }));
+        if (!cancelled) {
+          setLoadingCourses((prev) => {
+            const next = { ...prev };
+            missing.forEach((t) => {
+              next[t.termId] = false;
+            });
+            return next;
+          });
+        }
       }
     };
 
-    fetchTermCourses();
-  }, [currentUser, expandedTermId, termCoursesMap]);
+    fetchAllMissing();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, archivedTerms, termCoursesMap]);
+
+  const totalCreditsSetting =
+    typeof userProfile?.totalCredits === 'number' && !Number.isNaN(userProfile.totalCredits)
+      ? userProfile.totalCredits
+      : 142;
+
+  const cgpaSummary = useMemo(
+    () =>
+      computeCgpaSummary({
+        archivedTerms,
+        termCoursesMap,
+        calendarTerms,
+        catalog,
+        gradingConfig,
+        totalCredits: totalCreditsSetting,
+      }),
+    [archivedTerms, termCoursesMap, calendarTerms, catalog, gradingConfig, totalCreditsSetting]
+  );
 
   const handleUpdateGrade = async (termId: string, courseId: string, newGrade: FinalGrade | null) => {
     if (!currentUser) return;
@@ -244,7 +317,7 @@ export const CourseHistoryView: React.FC = () => {
         <div
           role="tablist"
           aria-label="History view toggle"
-          className="inline-flex p-1 rounded-xl bg-zinc-200/70 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xs"
+          className="inline-flex flex-wrap p-1 rounded-xl bg-zinc-200/70 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xs"
         >
           <button
             id="subtab-study-history"
@@ -503,6 +576,11 @@ export const CourseHistoryView: React.FC = () => {
                             });
                           }
 
+                          const isSuperseded = cgpaSummary.supersededKeys.has(
+                            makeAttemptKey(term.termId, course.id)
+                          );
+                          const credits = resolveCourseCredits(course, catalog);
+
                           return (
                             <div
                               key={course.id}
@@ -516,8 +594,18 @@ export const CourseHistoryView: React.FC = () => {
                               {/* Course Header with Headline Final Grade Badge & Delete Course button */}
                               <div className="pl-2 flex items-start justify-between gap-3">
                                 <div className="space-y-0.5 min-w-0">
-                                  <div className="text-[10px] font-semibold uppercase text-zinc-400">
-                                    {course.level}
+                                  <div className="text-[10px] font-semibold uppercase text-zinc-400 flex items-center gap-1.5 flex-wrap">
+                                    <span>{course.level}</span>
+                                    <span>&middot;</span>
+                                    <span className="tabular-nums">{credits} Credits</span>
+                                    {isSuperseded && (
+                                      <span
+                                        className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold normal-case bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20"
+                                        title="Another attempt of this course has a higher or newer grade and counts toward CGPA"
+                                      >
+                                        Superseded
+                                      </span>
+                                    )}
                                   </div>
                                   <h4 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 truncate">
                                     {course.name}

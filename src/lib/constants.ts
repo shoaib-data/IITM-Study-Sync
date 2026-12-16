@@ -1,4 +1,4 @@
-import { CourseCatalogItem, CalendarTerm, UserLevel } from '../types';
+import { CourseCatalogItem, CalendarTerm, UserLevel, FinalGrade, GradingConfig } from '../types';
 
 export const USER_LEVELS: UserLevel[] = [
   'Foundation',
@@ -6,6 +6,20 @@ export const USER_LEVELS: UserLevel[] = [
   'Diploma in Data Science',
   'Degree',
 ];
+
+export const GRADE_ORDER: FinalGrade[] = ['S', 'A', 'B', 'C', 'D', 'E', 'I'];
+
+export const DEFAULT_GRADING_CONFIG: GradingConfig = {
+  grades: {
+    S: { points: 10, counts: true },
+    A: { points: 9, counts: true },
+    B: { points: 8, counts: true },
+    C: { points: 7, counts: true },
+    D: { points: 6, counts: true },
+    E: { points: 4, counts: true },
+    I: { points: 0, counts: false },
+  },
+};
 
 export const COURSE_COLORS = [
   '#0284c7', // Sky / Blue
@@ -23,48 +37,56 @@ export const INITIAL_COURSE_CATALOG: Omit<CourseCatalogItem, 'id'>[] = [
   {
     name: 'Mathematics for Data Science 1',
     level: 'Foundation',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Statistics for Data Science 1',
     level: 'Foundation',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Computational Thinking',
     level: 'Foundation',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'English 1',
     level: 'Foundation',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Mathematics for Data Science 2',
     level: 'Foundation',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Statistics for Data Science 2',
     level: 'Foundation',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Programming in Python',
     level: 'Foundation',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 2 },
   },
   {
     name: 'English 2',
     level: 'Foundation',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
@@ -73,36 +95,42 @@ export const INITIAL_COURSE_CATALOG: Omit<CourseCatalogItem, 'id'>[] = [
   {
     name: 'Database Management Systems (DBMS)',
     level: 'Diploma in Programming',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 1 },
   },
   {
     name: 'Programming, Data Structures and Algorithms using Python (PDSA)',
     level: 'Diploma in Programming',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 2 },
   },
   {
     name: 'Modern Application Development 1 (MAD 1)',
     level: 'Diploma in Programming',
+    credits: 4,
     assessmentType: 'project',
     projectComponents: { hasProjectSubmission: true, hasViva: true },
   },
   {
     name: 'Programming Concepts using Java',
     level: 'Diploma in Programming',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 2 },
   },
   {
     name: 'Modern Application Development 2 (MAD 2)',
     level: 'Diploma in Programming',
+    credits: 4,
     assessmentType: 'project',
     projectComponents: { hasProjectSubmission: true, hasViva: true },
   },
   {
     name: 'System Commands (Bash)',
     level: 'Diploma in Programming',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 1 },
   },
@@ -111,36 +139,42 @@ export const INITIAL_COURSE_CATALOG: Omit<CourseCatalogItem, 'id'>[] = [
   {
     name: 'Machine Learning Foundations',
     level: 'Diploma in Data Science',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Machine Learning Techniques',
     level: 'Diploma in Data Science',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Machine Learning Practice (MLP)',
     level: 'Diploma in Data Science',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 2 },
   },
   {
     name: 'Business Data Management',
     level: 'Diploma in Data Science',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Business Analytics',
     level: 'Diploma in Data Science',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Tools in Data Science',
     level: 'Diploma in Data Science',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 1 },
   },
@@ -149,30 +183,35 @@ export const INITIAL_COURSE_CATALOG: Omit<CourseCatalogItem, 'id'>[] = [
   {
     name: 'Deep Learning',
     level: 'Degree',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'AI: Search Methods for Problem Solving',
     level: 'Degree',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Software Engineering',
     level: 'Degree',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Speech Technology',
     level: 'Degree',
+    credits: 4,
     assessmentType: 'exam',
     examComponents: { quiz1: true, quiz2: true, endTerm: true, oppeCount: 0 },
   },
   {
     name: 'Degree Capstone Project',
     level: 'Degree',
+    credits: 4,
     assessmentType: 'project',
     projectComponents: { hasProjectSubmission: true, hasViva: true },
   },

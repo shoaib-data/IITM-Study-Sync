@@ -14,6 +14,9 @@ export interface UserProfile {
   activeTermId?: string;
   level: UserLevel;
   isAdmin: boolean;
+  targetCgpa?: number;
+  termTargetCgpa?: number;
+  totalCredits?: number;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -37,6 +40,7 @@ export interface CourseCatalogItem {
   name: string;
   level: UserLevel;
   assessmentType: AssessmentType;
+  credits?: number;
   examComponents?: ExamComponents;
   projectComponents?: ProjectComponents;
   createdAt?: string;
@@ -90,6 +94,16 @@ export interface CourseScores {
 
 export type FinalGrade = 'S' | 'A' | 'B' | 'C' | 'D' | 'E' | 'I';
 
+export interface GradeConfigItem {
+  points: number;
+  counts: boolean;
+}
+
+export interface GradingConfig {
+  grades: Record<FinalGrade, GradeConfigItem>;
+  updatedAt?: string;
+}
+
 export type CourseStatus = 'enrolled' | 'dropped';
 
 export interface UserCourse {
@@ -98,6 +112,7 @@ export interface UserCourse {
   name: string;
   level: UserLevel;
   assessmentType: AssessmentType;
+  credits?: number;
   examComponents?: ExamComponents;
   projectComponents?: ProjectComponents;
   color: string;

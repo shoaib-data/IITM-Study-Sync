@@ -9,9 +9,18 @@ import {
   subscribeCalendarTerms,
   updateCalendarTermDoc,
   triggerCalendarSync,
+  subscribeGradingConfig,
+  saveGradingConfig,
 } from '../lib/firestoreService';
-import { CourseCatalogItem, CalendarTerm, UserLevel, AssessmentType } from '../types';
-import { USER_LEVELS } from '../lib/constants';
+import {
+  CourseCatalogItem,
+  CalendarTerm,
+  UserLevel,
+  AssessmentType,
+  FinalGrade,
+  GradingConfig,
+} from '../types';
+import { USER_LEVELS, GRADE_ORDER, DEFAULT_GRADING_CONFIG } from '../lib/constants';
 import { formatDateString } from '../lib/dateUtils';
 import { TrafficViewerView } from './TrafficViewerView';
 import {
@@ -26,15 +35,19 @@ import {
   AlertCircle,
   X,
   Activity,
+  Award,
+  RotateCcw,
 } from 'lucide-react';
 
 export const AdminPanelView: React.FC = () => {
   const { userProfile } = useAuth();
   const { triggerSaving, triggerSaved, triggerError } = useSaveStatus();
 
-  const [activeTab, setActiveTab] = useState<'courses' | 'calendar' | 'traffic'>('courses');
+  const [activeTab, setActiveTab] = useState<'courses' | 'calendar' | 'grading' | 'traffic'>('courses');
   const [courses, setCourses] = useState<CourseCatalogItem[]>([]);
   const [calendarTerms, setCalendarTerms] = useState<CalendarTerm[]>([]);
+  const [gradingDraft, setGradingDraft] = useState<GradingConfig>(DEFAULT_GRADING_CONFIG);
+  const [isSavingGrading, setIsSavingGrading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{ success: boolean; message: string } | null>(null);
 
@@ -44,6 +57,7 @@ export const AdminPanelView: React.FC = () => {
   const [courseFormName, setCourseFormName] = useState('');
   const [courseFormLevel, setCourseFormLevel] = useState<UserLevel>('Foundation');
   const [courseFormAssessmentType, setCourseFormAssessmentType] = useState<AssessmentType>('exam');
+  const [courseFormCredits, setCourseFormCredits] = useState<number>(4);
   const [examQuiz1, setExamQuiz1] = useState(true);
   const [examQuiz2, setExamQuiz2] = useState(true);
   const [examEndTerm, setExamEndTerm] = useState(true);
@@ -56,9 +70,11 @@ export const AdminPanelView: React.FC = () => {
   useEffect(() => {
     const unsubCourses = subscribeCourseCatalog(setCourses);
     const unsubCalendar = subscribeCalendarTerms(setCalendarTerms);
+    const unsubGrading = subscribeGradingConfig((cfg) => setGradingDraft(cfg));
     return () => {
       unsubCourses();
       unsubCalendar();
+      unsubGrading();
     };
   }, []);
 
@@ -81,6 +97,7 @@ export const AdminPanelView: React.FC = () => {
     setCourseFormName('');
     setCourseFormLevel('Foundation');
     setCourseFormAssessmentType('exam');
+    setCourseFormCredits(4);
     setExamQuiz1(true);
     setExamQuiz2(true);
     setExamEndTerm(true);
@@ -94,6 +111,9 @@ export const AdminPanelView: React.FC = () => {
     setCourseFormName(course.name);
     setCourseFormLevel(course.level);
     setCourseFormAssessmentType(course.assessmentType);
+    setCourseFormCredits(
+      typeof course.credits === 'number' && !Number.isNaN(course.credits) ? course.credits : 4
+    );
     if (course.assessmentType === 'exam' && course.examComponents) {
       setExamQuiz1(course.examComponents.quiz1);
       setExamQuiz2(course.examComponents.quiz2);
@@ -119,10 +139,13 @@ export const AdminPanelView: React.FC = () => {
 
     triggerSaving();
     try {
+      const normalizedCredits =
+        Number.isFinite(courseFormCredits) && courseFormCredits >= 0 ? courseFormCredits : 4;
       const courseData: Omit<CourseCatalogItem, 'id'> = {
         name: courseFormName.trim(),
         level: courseFormLevel,
         assessmentType: courseFormAssessmentType,
+        credits: normalizedCredits,
       };
 
       if (courseFormAssessmentType === 'exam') {
@@ -210,6 +233,55 @@ export const AdminPanelView: React.FC = () => {
     }
   };
 
+  const handleGradePointChange = (grade: FinalGrade, rawVal: string) => {
+    const parsed = parseFloat(rawVal);
+    const points = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(20, parsed));
+    setGradingDraft((prev) => ({
+      ...prev,
+      grades: {
+        ...prev.grades,
+        [grade]: {
+          ...prev.grades[grade],
+          points,
+        },
+      },
+    }));
+  };
+
+  const handleGradeCountsChange = (grade: FinalGrade, counts: boolean) => {
+    setGradingDraft((prev) => ({
+      ...prev,
+      grades: {
+        ...prev.grades,
+        [grade]: {
+          ...prev.grades[grade],
+          counts,
+        },
+      },
+    }));
+  };
+
+  const handleSaveGrading = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingGrading(true);
+    triggerSaving();
+    try {
+      await saveGradingConfig(gradingDraft);
+      triggerSaved();
+    } catch (err) {
+      triggerError('Failed to save grading table');
+      console.error(err);
+    } finally {
+      setIsSavingGrading(false);
+    }
+  };
+
+  const handleResetGradingDefaults = () => {
+    setGradingDraft({
+      grades: { ...DEFAULT_GRADING_CONFIG.grades },
+    });
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
       {/* Header */}
@@ -272,6 +344,18 @@ export const AdminPanelView: React.FC = () => {
               <Calendar className="w-4 h-4" />
               <span>Fix Calendar Dates ({calendarTerms.length})</span>
             </button>
+            <button
+              id="admin-tab-grading-btn"
+              onClick={() => setActiveTab('grading')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors ${
+                activeTab === 'grading'
+                  ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 shadow-2xs'
+                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+              }`}
+            >
+              <Award className="w-4 h-4" />
+              <span>Grading</span>
+            </button>
           </div>
         </div>
       </div>
@@ -305,6 +389,7 @@ export const AdminPanelView: React.FC = () => {
                 <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/60">
                   <th className="px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">Course Name</th>
                   <th className="px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">Level</th>
+                  <th className="px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">Credits</th>
                   <th className="px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">Assessment Type</th>
                   <th className="px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">Components Structure</th>
                   <th className="px-4 py-3 text-right font-semibold text-zinc-700 dark:text-zinc-300">Actions</th>
@@ -320,6 +405,9 @@ export const AdminPanelView: React.FC = () => {
                       <span className="px-2 py-0.5 rounded text-[11px] bg-zinc-100 dark:bg-zinc-800 font-medium text-zinc-700 dark:text-zinc-300">
                         {course.level}
                       </span>
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300 tabular-nums">
+                      {course.credits ?? 4}
                     </td>
                     <td className="px-4 py-3 capitalize text-zinc-600 dark:text-zinc-400 font-medium">
                       {course.assessmentType}
@@ -485,6 +573,97 @@ export const AdminPanelView: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 4: GRADING TABLE CONFIG */}
+      {activeTab === 'grading' && (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
+                Global Grading &amp; CGPA Weighting Table
+              </h2>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Configure grade points and whether each grade counts toward CGPA calculations (readable by all signed-in students).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleResetGradingDefaults}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors self-start sm:self-auto"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset to Defaults</span>
+            </button>
+          </div>
+
+          <form
+            onSubmit={handleSaveGrading}
+            className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden shadow-xs"
+          >
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/60">
+                  <th className="px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">Grade</th>
+                  <th className="px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">Grade Points</th>
+                  <th className="px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">Counts Toward CGPA</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                {GRADE_ORDER.map((grade) => {
+                  const entry = gradingDraft.grades[grade] || DEFAULT_GRADING_CONFIG.grades[grade];
+                  return (
+                    <tr key={grade} className="hover:bg-zinc-50/50 dark:hover:bg-zinc-800/40 transition-colors">
+                      <td className="px-4 py-3">
+                        <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg font-bold bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border border-zinc-200 dark:border-zinc-700">
+                          {grade}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <input
+                          type="number"
+                          min={0}
+                          max={20}
+                          step={0.5}
+                          required
+                          aria-label={`Grade points for ${grade}`}
+                          value={entry.points}
+                          onChange={(e) => handleGradePointChange(grade, e.target.value)}
+                          className="w-24 px-3 py-1.5 text-xs font-semibold tabular-nums bg-white dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-1 focus:ring-zinc-600"
+                        />
+                      </td>
+                      <td className="px-4 py-3">
+                        <label className="inline-flex items-center gap-2 cursor-pointer text-zinc-700 dark:text-zinc-300">
+                          <input
+                            type="checkbox"
+                            checked={entry.counts}
+                            onChange={(e) => handleGradeCountsChange(grade, e.target.checked)}
+                            className="rounded border-zinc-300 dark:border-zinc-600"
+                          />
+                          <span>{entry.counts ? 'Included in points & credits' : 'Excluded from CGPA'}</span>
+                        </label>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+
+            <div className="p-4 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-800/30 flex items-center justify-between">
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Updated grading rules apply immediately across CGPA &amp; Target views.
+              </span>
+              <button
+                type="submit"
+                id="admin-save-grading-btn"
+                disabled={isSavingGrading}
+                className="px-4 py-2 text-xs font-semibold text-white dark:text-zinc-900 bg-zinc-900 dark:bg-white hover:bg-zinc-800 dark:hover:bg-zinc-200 disabled:opacity-50 rounded-lg transition-colors shadow-2xs"
+              >
+                {isSavingGrading ? 'Saving...' : 'Save Grading Table'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* MODAL: ADD / EDIT CATALOG COURSE */}
       {isCourseModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
@@ -516,9 +695,9 @@ export const AdminPanelView: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="text-xs font-semibold text-zinc-700 block mb-1">
+                  <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 block mb-1">
                     Level
                   </label>
                   <select
@@ -548,6 +727,25 @@ export const AdminPanelView: React.FC = () => {
                     <option value="exam">Exam Based</option>
                     <option value="project">Project Based</option>
                   </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 block mb-1">
+                    Credits
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    step={1}
+                    required
+                    value={courseFormCredits}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      setCourseFormCredits(Number.isNaN(val) ? 0 : val);
+                    }}
+                    className="w-full px-3 py-2 text-xs border border-zinc-300 dark:border-zinc-700 rounded-lg bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 tabular-nums"
+                  />
                 </div>
               </div>
 

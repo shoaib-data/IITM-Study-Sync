@@ -10,9 +10,23 @@ import {
   subscribeCalendarTerms,
   subscribeUserCourses,
   subscribeUserStickyNotes,
+  subscribeCourseCatalog,
+  subscribeGradingConfig,
 } from '../lib/firestoreService';
-import { UserTask, UserTerm, CalendarTerm, UserCourse, StickyNote } from '../types';
+import {
+  UserTask,
+  UserTerm,
+  CalendarTerm,
+  UserCourse,
+  StickyNote,
+  CourseCatalogItem,
+  GradingConfig,
+} from '../types';
+import { DEFAULT_GRADING_CONFIG } from '../lib/constants';
+import { collection, getDocs } from 'firebase/firestore';
+import { db } from '../lib/firebase';
 import { StickyNotesSection } from './StickyNotesSection';
+import { CgpaTargetView } from './CgpaTargetView';
 import { getTodayIST } from '../lib/dateUtils';
 import {
   CalendarDays,
@@ -26,8 +40,7 @@ import {
   Calendar as CalendarIcon,
   X,
   ArrowRight,
-  Sparkles,
-  BookOpen,
+  Calculator,
 } from 'lucide-react';
 
 interface ExamMark {
@@ -127,6 +140,9 @@ export const PlannerView: React.FC = () => {
   const { currentUser, userProfile } = useAuth();
   const { triggerSaving, triggerSaved, triggerError } = useSaveStatus();
 
+  // Sub-page switch: Study Planner opens by default
+  const [activeSubTab, setActiveSubTab] = useState<'planner' | 'cgpa'>('planner');
+
   // Current India date (Asia/Kolkata)
   const [todayIST, setTodayIST] = useState<string>(() => getTodayIST());
 
@@ -145,6 +161,10 @@ export const PlannerView: React.FC = () => {
   const [calendarTerms, setCalendarTerms] = useState<CalendarTerm[]>([]);
   const [activeCourses, setActiveCourses] = useState<UserCourse[]>([]);
   const [stickyNotes, setStickyNotes] = useState<StickyNote[]>([]);
+  const [catalog, setCatalog] = useState<CourseCatalogItem[]>([]);
+  const [gradingConfig, setGradingConfig] = useState<GradingConfig>(DEFAULT_GRADING_CONFIG);
+  const [termCoursesMap, setTermCoursesMap] = useState<Record<string, UserCourse[]>>({});
+  const [loadingAllArchived, setLoadingAllArchived] = useState(false);
 
   // Mobile bottom sheet state
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -224,6 +244,73 @@ export const PlannerView: React.FC = () => {
     });
     return () => unsub();
   }, [currentUser]);
+
+  // 6. Subscribe to course catalog and global grading config (for CGPA & Target)
+  useEffect(() => {
+    const unsubCat = subscribeCourseCatalog(setCatalog);
+    const unsubGrading = subscribeGradingConfig(setGradingConfig);
+    return () => {
+      unsubCat();
+      unsubGrading();
+    };
+  }, []);
+
+  const archivedTerms = useMemo(
+    () =>
+      userTerms
+        .filter((t) => !t.isActive)
+        .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()),
+    [userTerms]
+  );
+
+  // 7. Eagerly load courses for all archived terms for CGPA & Target calculations
+  useEffect(() => {
+    if (!currentUser || archivedTerms.length === 0) return;
+    const missing = archivedTerms.filter((t) => termCoursesMap[t.termId] === undefined);
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    const fetchAllMissing = async () => {
+      setLoadingAllArchived(true);
+      try {
+        const entries = await Promise.all(
+          missing.map(async (t) => {
+            const snap = await getDocs(
+              collection(db, 'users', currentUser.uid, 'terms', t.termId, 'courses')
+            );
+            const courses: UserCourse[] = [];
+            snap.forEach((d) => {
+              const data = d.data() as Omit<UserCourse, 'id'>;
+              if (data.status !== 'dropped') {
+                courses.push({ id: d.id, ...data });
+              }
+            });
+            return [t.termId, courses] as const;
+          })
+        );
+        if (!cancelled) {
+          setTermCoursesMap((prev) => {
+            const next = { ...prev };
+            entries.forEach(([tid, list]) => {
+              next[tid] = list;
+            });
+            return next;
+          });
+        }
+      } catch (err) {
+        console.error('Error fetching archived term courses:', err);
+      } finally {
+        if (!cancelled) {
+          setLoadingAllArchived(false);
+        }
+      }
+    };
+
+    fetchAllMissing();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, archivedTerms, termCoursesMap]);
 
   // Map exam dates from linked calendar documents
   const examDatesMap = useMemo(() => {
@@ -540,17 +627,73 @@ export const PlannerView: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
-              <CalendarDays className="w-5 h-5" />
-            </span>
-            <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
-              Study Planner
-            </h1>
-          </div>
+      {/* Segmented Toggle Bar: Study Planner (Default) vs CGPA & Target */}
+      <div className="flex items-center justify-between">
+        <div
+          role="tablist"
+          aria-label="Planner view toggle"
+          className="inline-flex flex-wrap p-1 rounded-xl bg-zinc-200/70 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xs"
+        >
+          <button
+            id="subtab-study-planner"
+            role="tab"
+            type="button"
+            aria-selected={activeSubTab === 'planner'}
+            onClick={() => setActiveSubTab('planner')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+              activeSubTab === 'planner'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+            }`}
+          >
+            <CalendarDays className="w-4 h-4" />
+            <span>Study Planner</span>
+          </button>
+
+          <button
+            id="subtab-cgpa-target"
+            role="tab"
+            type="button"
+            aria-selected={activeSubTab === 'cgpa'}
+            onClick={() => setActiveSubTab('cgpa')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+              activeSubTab === 'cgpa'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+            }`}
+          >
+            <Calculator className="w-4 h-4" />
+            <span>CGPA &amp; Target</span>
+          </button>
+        </div>
+      </div>
+
+      {activeSubTab === 'cgpa' ? (
+        <CgpaTargetView
+          uid={currentUser?.uid || ''}
+          userProfile={userProfile}
+          activeTerm={activeTerm || null}
+          activeTermCourses={activeCourses}
+          archivedTerms={archivedTerms}
+          termCoursesMap={termCoursesMap}
+          loadingAllArchived={loadingAllArchived}
+          calendarTerms={calendarTerms}
+          catalog={catalog}
+          gradingConfig={gradingConfig}
+        />
+      ) : (
+        <>
+          {/* Top Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
+                  <CalendarDays className="w-5 h-5" />
+                </span>
+                <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
+                  Study Planner
+                </h1>
+              </div>
           <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
             Organize daily tasks, track term exams, and keep your studies in sync &bull; India Standard Time (IST)
           </p>
@@ -896,6 +1039,8 @@ export const PlannerView: React.FC = () => {
             />
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );
