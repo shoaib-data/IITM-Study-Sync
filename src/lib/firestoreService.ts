@@ -1214,11 +1214,11 @@ export function subscribeUserStudyLogs(
           ...data,
         });
       });
-      // Sort newest first by createdAt (falling back to date)
+      // Sort newest first by date, breaking ties by createdAt descending
       logs.sort((a, b) => {
-        const createdDiff = (b.createdAt || '').localeCompare(a.createdAt || '');
-        if (createdDiff !== 0) return createdDiff;
-        return (b.date || '').localeCompare(a.date || '');
+        const dateDiff = (b.date || '').localeCompare(a.date || '');
+        if (dateDiff !== 0) return dateDiff;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
       });
       callback(logs);
     },

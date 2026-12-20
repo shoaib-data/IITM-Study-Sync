@@ -6,6 +6,7 @@ import {
   subscribeCalendarTerms,
   subscribeUserCourses,
   subscribeUserStudyLogs,
+  addStudyLogEntry,
   deleteStudyLogEntry,
   updateCourseFinalGrade,
   deleteUserTerm,
@@ -52,6 +53,23 @@ export const CourseHistoryView: React.FC = () => {
   const [activeTermCourses, setActiveTermCourses] = useState<UserCourse[]>([]);
   const [studyLogs, setStudyLogs] = useState<StudyLogEntry[]>([]);
   const [courseFilter, setCourseFilter] = useState<string>('all');
+
+  // Add past study log entry state (Study History tab only)
+  const todayIST = getTodayIST();
+  const defaultPastDate = useMemo(() => {
+    const [y, m, d] = todayIST.split('-').map(Number);
+    if (!y || !m || !d) return todayIST;
+    const prev = new Date(Date.UTC(y, m - 1, d - 1, 12, 0, 0));
+    const py = prev.getUTCFullYear();
+    const pm = String(prev.getUTCMonth() + 1).padStart(2, '0');
+    const pd = String(prev.getUTCDate()).padStart(2, '0');
+    return `${py}-${pm}-${pd}`;
+  }, [todayIST]);
+  const [showAddLogForm, setShowAddLogForm] = useState(false);
+  const [pastLogDate, setPastLogDate] = useState<string>(() => defaultPastDate);
+  const [pastLogCourseId, setPastLogCourseId] = useState<string>('general');
+  const [pastLogSummary, setPastLogSummary] = useState<string>('');
+  const [isAddingLog, setIsAddingLog] = useState(false);
 
   const [archivedTerms, setArchivedTerms] = useState<UserTerm[]>([]);
   const [calendarTerms, setCalendarTerms] = useState<CalendarTerm[]>([]);
@@ -114,8 +132,6 @@ export const CourseHistoryView: React.FC = () => {
     return () => unsub();
   }, [currentUser, activeTerm]);
 
-  const todayIST = getTodayIST();
-
   const filterCourseOptions = useMemo(() => {
     const names = new Set<string>();
     activeTermCourses.forEach((c) => {
@@ -133,6 +149,46 @@ export const CourseHistoryView: React.FC = () => {
     if (courseFilter === 'all') return studyLogs;
     return studyLogs.filter((l) => l.courseName === courseFilter);
   }, [studyLogs, courseFilter]);
+
+  const handleAddPastStudyLog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !activeTerm || isAddingLog) return;
+    const trimmed = pastLogSummary.trim();
+    if (!trimmed) return;
+
+    const safeDate = pastLogDate && pastLogDate <= todayIST ? pastLogDate : todayIST;
+
+    setIsAddingLog(true);
+    triggerSaving();
+    try {
+      const matchedCourse =
+        pastLogCourseId === 'general'
+          ? undefined
+          : activeTermCourses.find(
+              (c) => c.courseId === pastLogCourseId || c.id === pastLogCourseId
+            );
+
+      await addStudyLogEntry(currentUser.uid, {
+        termId: activeTerm.termId,
+        date: safeDate,
+        courseId: matchedCourse ? matchedCourse.courseId : undefined,
+        courseName: matchedCourse ? matchedCourse.name : 'General',
+        courseColor: matchedCourse ? matchedCourse.color : undefined,
+        summary: trimmed.slice(0, 500),
+        createdAt: new Date().toISOString(),
+      });
+      setPastLogSummary('');
+      setPastLogCourseId('general');
+      setPastLogDate(defaultPastDate);
+      setShowAddLogForm(false);
+      triggerSaved();
+    } catch (err) {
+      triggerError('Failed to add past study entry');
+      console.error(err);
+    } finally {
+      setIsAddingLog(false);
+    }
+  };
 
   const handleDeleteStudyLog = async (logId: string) => {
     if (!currentUser) return;
@@ -374,29 +430,155 @@ export const CourseHistoryView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Optional Course Filter */}
+              {/* Course Filter & Add Past Entry Action */}
               {activeTerm && (
-                <div className="flex items-center gap-2 self-start sm:self-auto">
-                  <Filter className="w-3.5 h-3.5 text-zinc-400" />
-                  <select
-                    id="study-history-course-filter"
-                    value={courseFilter}
-                    onChange={(e) => setCourseFilter(e.target.value)}
-                    aria-label="Filter study history by course"
-                    className="text-xs px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 focus:outline-hidden focus:ring-2 focus:ring-zinc-400 dark:focus:ring-zinc-600 cursor-pointer"
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                  <div className="flex items-center gap-2">
+                    <Filter className="w-3.5 h-3.5 text-zinc-400" />
+                    <select
+                      id="study-history-course-filter"
+                      value={courseFilter}
+                      onChange={(e) => setCourseFilter(e.target.value)}
+                      aria-label="Filter study history by course"
+                      className="text-xs px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 focus:outline-hidden focus:ring-2 focus:ring-zinc-400 dark:focus:ring-zinc-600 cursor-pointer"
+                    >
+                      <option value="all">All Courses ({studyLogs.length})</option>
+                      <option value="General">General</option>
+                      {filterCourseOptions.map((cName) => (
+                        <option key={cName} value={cName}>
+                          {cName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    id="toggle-add-past-study-log-btn"
+                    type="button"
+                    onClick={() => {
+                      setShowAddLogForm((prev) => !prev);
+                      if (!showAddLogForm) {
+                        setPastLogDate(defaultPastDate);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white dark:text-zinc-900 bg-zinc-900 dark:bg-white rounded-lg hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-colors shadow-2xs cursor-pointer shrink-0"
                   >
-                    <option value="all">All Courses ({studyLogs.length})</option>
-                    <option value="General">General</option>
-                    {filterCourseOptions.map((cName) => (
-                      <option key={cName} value={cName}>
-                        {cName}
-                      </option>
-                    ))}
-                  </select>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{showAddLogForm ? 'Close' : 'Add Past Entry'}</span>
+                  </button>
                 </div>
               )}
             </div>
           </div>
+
+          {/* Inline Add Past Study Log Form */}
+          {activeTerm && showAddLogForm && (
+            <form
+              id="add-past-study-log-form"
+              onSubmit={handleAddPastStudyLog}
+              className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 shadow-xs space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Add Past Study Log Entry
+                  </h2>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Log a study session for an earlier date in {activeTerm.termName}.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-3">
+                  <label
+                    htmlFor="past-study-log-date"
+                    className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1"
+                  >
+                    Date
+                  </label>
+                  <input
+                    id="past-study-log-date"
+                    type="date"
+                    required
+                    max={todayIST}
+                    value={pastLogDate}
+                    onChange={(e) => setPastLogDate(e.target.value)}
+                    disabled={isAddingLog}
+                    className="w-full text-xs px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-400 dark:focus:ring-zinc-600"
+                  />
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label
+                    htmlFor="past-study-log-course"
+                    className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1"
+                  >
+                    Course
+                  </label>
+                  <select
+                    id="past-study-log-course"
+                    value={pastLogCourseId}
+                    onChange={(e) => setPastLogCourseId(e.target.value)}
+                    disabled={isAddingLog}
+                    className="w-full text-xs px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 focus:outline-hidden focus:ring-2 focus:ring-zinc-400 dark:focus:ring-zinc-600 cursor-pointer"
+                  >
+                    <option value="general">General</option>
+                    {activeTermCourses
+                      .filter((c) => c.status !== 'dropped')
+                      .map((course) => (
+                        <option key={course.id} value={course.courseId}>
+                          {course.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-6">
+                  <label
+                    htmlFor="past-study-log-summary"
+                    className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1"
+                  >
+                    What you studied
+                  </label>
+                  <input
+                    id="past-study-log-summary"
+                    type="text"
+                    required
+                    value={pastLogSummary}
+                    onChange={(e) => setPastLogSummary(e.target.value)}
+                    placeholder="Write what you studied or completed on that date..."
+                    maxLength={500}
+                    disabled={isAddingLog}
+                    className="w-full text-xs sm:text-sm px-3 py-2 rounded-lg bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-hidden focus:ring-2 focus:ring-zinc-400 dark:focus:ring-zinc-600"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddLogForm(false);
+                    setPastLogSummary('');
+                  }}
+                  disabled={isAddingLog}
+                  className="px-3.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  id="submit-past-study-log-btn"
+                  type="submit"
+                  disabled={!pastLogSummary.trim() || !pastLogDate || isAddingLog}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-colors shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isAddingLog ? 'Saving...' : 'Save Entry'}</span>
+                </button>
+              </div>
+            </form>
+          )}
 
           {/* Study History Entries List */}
           {filteredStudyLogs.length === 0 ? (

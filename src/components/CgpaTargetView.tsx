@@ -16,6 +16,7 @@ import {
   computeWhatIfProjection,
   computeAfterThisTermCgpa,
   computeRequiredTermGpa,
+  computeLockedGradesPlan,
 } from '../lib/cgpaUtils';
 import {
   Calculator,
@@ -268,6 +269,34 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
       gradingConfig,
     ]
   );
+
+  const lockedGradesPlan = useMemo(
+    () =>
+      computeLockedGradesPlan({
+        countedByGroupKey: cgpaSummary.countedByGroupKey,
+        activeCourses: visibleActiveCourses,
+        expectedGrades,
+        targetCgpa: parsedTermTargetCgpa,
+        catalog,
+        gradingConfig,
+      }),
+    [
+      cgpaSummary.countedByGroupKey,
+      visibleActiveCourses,
+      expectedGrades,
+      parsedTermTargetCgpa,
+      catalog,
+      gradingConfig,
+    ]
+  );
+
+  const openCourseNamesSummary = useMemo(() => {
+    const names = lockedGradesPlan.openCourses.map((c) => c.name);
+    if (names.length === 0) return '';
+    if (names.length === 1) return names[0];
+    if (names.length === 2) return `${names[0]} and ${names[1]}`;
+    return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
+  }, [lockedGradesPlan.openCourses]);
 
   const parsedExpectedTermGpa = useMemo(() => {
     const n = parseFloat(expectedTermGpaInput);
@@ -891,14 +920,16 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
               </p>
             </div>
 
-            {hasExpectedSelection && (
+            {activeTerm && visibleActiveCourses.length > 0 && (
               <button
                 type="button"
+                id="what-if-reset-btn"
                 onClick={() => setExpectedGrades({})}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-lg transition-colors shrink-0"
+                disabled={!hasExpectedSelection}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors shrink-0 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Clear</span>
+                <span>Reset</span>
               </button>
             )}
           </div>
@@ -930,6 +961,12 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
                             Retake (Prior: {row.priorGrade})
                           </span>
                         )}
+                        {row.expectedGrade && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 shrink-0">
+                            <Lock className="w-2.5 h-2.5" />
+                            Locked
+                          </span>
+                        )}
                       </div>
                       {row.isRetake && row.expectedGrade && row.priorPoints !== undefined && (
                         <div className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5">
@@ -958,6 +995,117 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
                     </select>
                   </div>
                 ))}
+              </div>
+
+              {/* Target plan box (locked-grades planner) */}
+              <div
+                id="what-if-target-plan-box"
+                className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-800 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
+                    Target plan
+                  </div>
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                    Target: {parsedTermTargetCgpa.toFixed(2)}
+                    {requiredTermResult.requiredTermGpa !== null &&
+                    requiredTermResult.status === 'ok'
+                      ? ` · Term GPA needed: ${requiredTermResult.requiredTermGpa.toFixed(2)}`
+                      : ''}
+                  </div>
+                </div>
+
+                {lockedGradesPlan.status === 'all_locked' ? (
+                  <div className="space-y-1">
+                    <div
+                      className={`text-xs font-semibold ${
+                        lockedGradesPlan.lockedOnlyReachesTarget
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {lockedGradesPlan.lockedOnlyReachesTarget
+                        ? `Target reached with locked grades (CGPA ${lockedGradesPlan.lockedOnlyCgpa?.toFixed(2) ?? '—'})`
+                        : `Locked grades give CGPA ${lockedGradesPlan.lockedOnlyCgpa?.toFixed(2) ?? '—'} (below target ${parsedTermTargetCgpa.toFixed(2)})`}
+                    </div>
+                  </div>
+                ) : lockedGradesPlan.status === 'unreachable' ? (
+                  <div className="text-sm font-bold text-rose-600 dark:text-rose-400">
+                    Not possible with these locked grades
+                  </div>
+                ) : lockedGradesPlan.status === 'secured' ? (
+                  <div className="space-y-0.5">
+                    <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                      Already secured
+                    </div>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Your open course{lockedGradesPlan.openCourses.length === 1 ? '' : 's'} (
+                      {lockedGradesPlan.openCredits} credits) can reach CGPA{' '}
+                      <span className="font-semibold tabular-nums">
+                        {parsedTermTargetCgpa.toFixed(2)}
+                      </span>{' '}
+                      with the lowest passing grade.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <p className="text-xs text-zinc-800 dark:text-zinc-200 leading-relaxed">
+                      To reach CGPA{' '}
+                      <span className="font-bold tabular-nums">
+                        {parsedTermTargetCgpa.toFixed(2)}
+                      </span>{' '}
+                      you need an average of{' '}
+                      <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        {lockedGradesPlan.neededAvg?.toFixed(2)}
+                      </span>{' '}
+                      on <span className="font-medium">{openCourseNamesSummary}</span> (
+                      <span className="tabular-nums">{lockedGradesPlan.openCredits}</span>{' '}
+                      {lockedGradesPlan.openCredits === 1 ? 'credit' : 'credits'})
+                    </p>
+                    {lockedGradesPlan.nearestGradesLabel && (
+                      <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                        {lockedGradesPlan.nearestGradesLabel}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Suggested grade plans (hidden when no open courses or unreachable) */}
+                {lockedGradesPlan.openCourses.length > 0 &&
+                  lockedGradesPlan.status !== 'unreachable' &&
+                  lockedGradesPlan.suggestedPlans.length > 0 && (
+                    <div className="pt-2.5 border-t border-zinc-200/80 dark:border-zinc-700/70 space-y-2">
+                      <div className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
+                        Suggested grade plans
+                      </div>
+                      <div className="space-y-1.5">
+                        {lockedGradesPlan.suggestedPlans.map((plan, pIdx) => (
+                          <div
+                            key={`suggested-plan-${pIdx}`}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                              {plan.assignments.map((a) => (
+                                <span
+                                  key={`${pIdx}-${a.courseId}`}
+                                  title={`${a.name} (${a.credits} cr): ${a.grade}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 max-w-full"
+                                >
+                                  <span className="truncate max-w-[150px]">{a.name}:</span>
+                                  <strong className="font-bold text-zinc-900 dark:text-zinc-100 shrink-0">
+                                    {a.grade}
+                                  </strong>
+                                </span>
+                              ))}
+                            </div>
+                            <span className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 tabular-nums shrink-0">
+                              CGPA {plan.resultingCgpa.toFixed(2)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
               </div>
 
               <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-4">

@@ -709,3 +709,446 @@ export function computeRequiredTermGpa(params: {
   };
 }
 
+export interface LockedPlanCourseAssignment {
+  courseId: string;
+  name: string;
+  credits: number;
+  grade: FinalGrade;
+  points: number;
+  isRetake: boolean;
+}
+
+export interface SuggestedGradePlan {
+  assignments: LockedPlanCourseAssignment[];
+  totalOpenWeightedPoints: number;
+  sCount: number;
+  resultingCgpa: number;
+}
+
+export interface LockedGradesPlanResult {
+  status: 'ok' | 'secured' | 'unreachable' | 'all_locked' | 'no_courses';
+  neededAvg: number | null;
+  nearestGradesLabel: string;
+  openCourses: Array<{
+    courseId: string;
+    name: string;
+    credits: number;
+    isRetake: boolean;
+    priorGrade?: FinalGrade;
+    priorPoints?: number;
+  }>;
+  openCredits: number;
+  lockedCount: number;
+  lockedOnlyCgpa: number | null;
+  lockedOnlyReachesTarget: boolean;
+  suggestedPlans: SuggestedGradePlan[];
+}
+
+function describeOpenNearestGrades(
+  avg: number,
+  gradingConfig?: GradingConfig | null
+): string {
+  const grading = gradingConfig || DEFAULT_GRADING_CONFIG;
+  const countingGrades = (
+    Object.entries(grading.grades) as [FinalGrade, { points: number; counts: boolean }][]
+  )
+    .filter(([, cfg]) => Boolean(cfg?.counts))
+    .map(([grade, cfg]) => ({ grade, points: Number(cfg.points) || 0 }))
+    .sort((a, b) => a.points - b.points);
+
+  if (countingGrades.length === 0) return '';
+
+  const exact = countingGrades.find((item) => Math.abs(avg - item.points) < 0.01);
+  if (exact) {
+    return `about ${exact.grade}`;
+  }
+
+  if (avg < countingGrades[0].points) {
+    return `below ${countingGrades[0].grade}`;
+  }
+
+  const last = countingGrades[countingGrades.length - 1];
+  if (avg > last.points) {
+    return `above ${last.grade}`;
+  }
+
+  for (let i = 0; i < countingGrades.length - 1; i++) {
+    const lower = countingGrades[i];
+    const upper = countingGrades[i + 1];
+    if (avg > lower.points && avg < upper.points) {
+      const span = upper.points - lower.points;
+      const frac = span > 0 ? (avg - lower.points) / span : 0;
+      if (frac <= 0.5) {
+        return `about ${lower.grade} with some ${upper.grade}`;
+      }
+      return `about ${upper.grade} with some ${lower.grade}`;
+    }
+  }
+
+  return '';
+}
+
+/**
+ * Local-only locked-grades planner for the active term.
+ * Courses with a selected expectedGrade are locked; unselected courses are open.
+ * Honors the retake rule: counted points = max(old grade points, new grade points),
+ * and retake credits are not added again.
+ */
+export function computeLockedGradesPlan(params: {
+  countedByGroupKey: Record<string, CountedCourseAttempt>;
+  activeCourses: UserCourse[];
+  expectedGrades: Record<string, FinalGrade | ''>;
+  targetCgpa: number;
+  catalog: CourseCatalogItem[];
+  gradingConfig?: GradingConfig | null;
+}): LockedGradesPlanResult {
+  const { countedByGroupKey, activeCourses, expectedGrades, targetCgpa, catalog } = params;
+  const grading = params.gradingConfig || DEFAULT_GRADING_CONFIG;
+
+  const enrolled = activeCourses.filter((c) => c.status !== 'dropped');
+  if (enrolled.length === 0) {
+    return {
+      status: 'no_courses',
+      neededAvg: null,
+      nearestGradesLabel: '',
+      openCourses: [],
+      openCredits: 0,
+      lockedCount: 0,
+      lockedOnlyCgpa: null,
+      lockedOnlyReachesTarget: false,
+      suggestedPlans: [],
+    };
+  }
+
+  const baseMap: Record<string, { credits: number; points: number }> = {};
+  for (const [k, att] of Object.entries(countedByGroupKey)) {
+    baseMap[k] = { credits: att.credits, points: att.points };
+  }
+
+  const openCourses: LockedGradesPlanResult['openCourses'] = [];
+  const openGroupKeys: string[] = [];
+  let lockedCount = 0;
+
+  for (const course of enrolled) {
+    const credits = resolveCourseCredits(course, catalog);
+    const groupKey = getCourseGroupKey(course, catalog);
+    const prior = countedByGroupKey[groupKey];
+    const selected = expectedGrades[course.id] || '';
+    const cfg = selected ? grading.grades[selected] : undefined;
+
+    if (selected && cfg && cfg.counts) {
+      lockedCount++;
+      const lockedPts = Number(cfg.points) || 0;
+      if (prior) {
+        baseMap[groupKey] = {
+          credits: prior.credits,
+          points: Math.max(prior.points, lockedPts),
+        };
+      } else {
+        baseMap[groupKey] = {
+          credits,
+          points: lockedPts,
+        };
+      }
+    } else {
+      openCourses.push({
+        courseId: course.id,
+        name: course.name,
+        credits,
+        isRetake: Boolean(prior),
+        priorGrade: prior?.grade,
+        priorPoints: prior?.points,
+      });
+      openGroupKeys.push(groupKey);
+    }
+  }
+
+  const openCredits = openCourses.reduce((sum, c) => sum + c.credits, 0);
+
+  let baseCredits = 0;
+  let baseWeightedPoints = 0;
+  for (const item of Object.values(baseMap)) {
+    baseCredits += item.credits;
+    baseWeightedPoints += item.credits * item.points;
+  }
+
+  const rawLockedOnlyCgpa = baseCredits > 0 ? baseWeightedPoints / baseCredits : null;
+  const lockedOnlyCgpa =
+    rawLockedOnlyCgpa !== null ? Number(rawLockedOnlyCgpa.toFixed(2)) : null;
+  const lockedOnlyReachesTarget =
+    rawLockedOnlyCgpa !== null && rawLockedOnlyCgpa >= targetCgpa - 1e-9;
+
+  if (openCourses.length === 0) {
+    return {
+      status: 'all_locked',
+      neededAvg: null,
+      nearestGradesLabel: '',
+      openCourses: [],
+      openCredits: 0,
+      lockedCount,
+      lockedOnlyCgpa,
+      lockedOnlyReachesTarget,
+      suggestedPlans: [],
+    };
+  }
+
+  const evalUniformOpenGpa = (g: number): number | null => {
+    const map: Record<string, { credits: number; points: number }> = {};
+    for (const [k, v] of Object.entries(baseMap)) {
+      map[k] = { credits: v.credits, points: v.points };
+    }
+    for (let i = 0; i < openCourses.length; i++) {
+      const oc = openCourses[i];
+      const gk = openGroupKeys[i];
+      const prior = countedByGroupKey[gk];
+      if (prior) {
+        map[gk] = {
+          credits: prior.credits,
+          points: Math.max(prior.points, g),
+        };
+      } else {
+        map[gk] = {
+          credits: oc.credits,
+          points: g,
+        };
+      }
+    }
+    let credits = 0;
+    let weighted = 0;
+    for (const item of Object.values(map)) {
+      credits += item.credits;
+      weighted += item.credits * item.points;
+    }
+    return credits > 0 ? weighted / credits : null;
+  };
+
+  const countingEntries = (
+    Object.entries(grading.grades) as [FinalGrade, { points: number; counts: boolean }][]
+  )
+    .filter(([, cfg]) => Boolean(cfg?.counts))
+    .map(([grade, cfg]) => ({ grade, points: Number(cfg.points) || 0 }));
+
+  const lowestCountingPoints =
+    countingEntries.length > 0 ? Math.min(...countingEntries.map((c) => c.points)) : 4;
+
+  // Solve numerically in steps of 0.01 between 0 and 10
+  let solvedG: number | null = null;
+  for (let step = 0; step <= 1000; step++) {
+    const g = step / 100;
+    const rawCgpa = evalUniformOpenGpa(g);
+    if (rawCgpa !== null && rawCgpa >= targetCgpa - 1e-9) {
+      solvedG = g;
+      break;
+    }
+  }
+
+  let status: LockedGradesPlanResult['status'];
+  let neededAvg: number | null = null;
+  let nearestGradesLabel = '';
+
+  if (solvedG === null) {
+    status = 'unreachable';
+  } else if (solvedG <= lowestCountingPoints + 1e-9) {
+    status = 'secured';
+    neededAvg = solvedG;
+  } else {
+    status = 'ok';
+    neededAvg = solvedG;
+    nearestGradesLabel = describeOpenNearestGrades(solvedG, grading);
+  }
+
+  // Enumerate combinations of S, A, B, C, D, E for open courses (ranked by lowest credit-weighted points, then fewer S grades)
+  const suggestedPlans: SuggestedGradePlan[] = [];
+  if (status !== 'unreachable') {
+    const candidateLetters: FinalGrade[] = ['S', 'A', 'B', 'C', 'D', 'E'];
+    const gradeOptions = candidateLetters
+      .map((g) => ({
+        grade: g,
+        points: Number(grading.grades[g]?.points ?? 0),
+        counts: Boolean(grading.grades[g]?.counts),
+      }))
+      .filter((o) => o.counts)
+      .sort((a, b) => a.points - b.points); // ascending effort: E, D, C, B, A, S
+
+    const n = openCourses.length;
+    const hasDuplicateOpenGroupKey = new Set(openGroupKeys).size !== openGroupKeys.length;
+
+    const topPlans: Array<{
+      indices: number[];
+      effort: number;
+      sCount: number;
+      resultingCgpa: number;
+    }> = [];
+
+    const tryInsertPlan = (
+      indices: number[],
+      effort: number,
+      sCount: number,
+      rawCgpa: number
+    ) => {
+      if (rawCgpa < targetCgpa - 1e-9) return;
+      const entry = {
+        indices: [...indices],
+        effort,
+        sCount,
+        resultingCgpa: Number(rawCgpa.toFixed(2)),
+      };
+      topPlans.push(entry);
+      topPlans.sort((a, b) => {
+        if (Math.abs(a.effort - b.effort) > 1e-9) return a.effort - b.effort;
+        if (a.sCount !== b.sCount) return a.sCount - b.sCount;
+        return 0;
+      });
+      if (topPlans.length > 3) {
+        topPlans.length = 3;
+      }
+    };
+
+    if (gradeOptions.length > 0 && !hasDuplicateOpenGroupKey) {
+      let finalCredits = baseCredits;
+      const coursePointDeltas: number[][] = [];
+      const courseEfforts: number[][] = [];
+
+      for (let i = 0; i < n; i++) {
+        const oc = openCourses[i];
+        const prior = baseMap[openGroupKeys[i]];
+        if (!oc.isRetake && !prior) {
+          finalCredits += oc.credits;
+        }
+        const deltas: number[] = [];
+        const efforts: number[] = [];
+        for (const opt of gradeOptions) {
+          if (oc.isRetake && prior) {
+            deltas.push(prior.credits * Math.max(0, opt.points - prior.points));
+          } else if (prior) {
+            deltas.push(prior.credits * Math.max(0, opt.points - prior.points));
+          } else {
+            deltas.push(oc.credits * opt.points);
+          }
+          efforts.push(oc.credits * opt.points);
+        }
+        coursePointDeltas.push(deltas);
+        courseEfforts.push(efforts);
+      }
+
+      const requiredDelta =
+        finalCredits > 0 ? targetCgpa * finalCredits - baseWeightedPoints - 1e-9 : Infinity;
+
+      const suffixMaxDelta = new Array<number>(n + 1).fill(0);
+      const suffixMinEffort = new Array<number>(n + 1).fill(0);
+      for (let i = n - 1; i >= 0; i--) {
+        suffixMaxDelta[i] = suffixMaxDelta[i + 1] + Math.max(...coursePointDeltas[i]);
+        suffixMinEffort[i] = suffixMinEffort[i + 1] + Math.min(...courseEfforts[i]);
+      }
+
+      const chosen = new Array<number>(n).fill(0);
+      let visits = 0;
+      const maxVisits = 250000;
+
+      const dfs = (idx: number, currDelta: number, currEffort: number, currS: number) => {
+        if (++visits > maxVisits) return;
+        if (currDelta + suffixMaxDelta[idx] < requiredDelta) return;
+        if (
+          topPlans.length === 3 &&
+          currEffort + suffixMinEffort[idx] > topPlans[2].effort + 1e-9
+        ) {
+          return;
+        }
+
+        if (idx === n) {
+          const rawCgpa =
+            finalCredits > 0 ? (baseWeightedPoints + currDelta) / finalCredits : 0;
+          tryInsertPlan(chosen, currEffort, currS, rawCgpa);
+          return;
+        }
+
+        const deltas = coursePointDeltas[idx];
+        const efforts = courseEfforts[idx];
+        for (let gIdx = 0; gIdx < gradeOptions.length; gIdx++) {
+          chosen[idx] = gIdx;
+          const nextS = currS + (gradeOptions[gIdx].grade === 'S' ? 1 : 0);
+          dfs(idx + 1, currDelta + deltas[gIdx], currEffort + efforts[gIdx], nextS);
+        }
+      };
+
+      dfs(0, 0, 0, 0);
+    } else if (gradeOptions.length > 0 && n <= 6) {
+      const chosen = new Array<number>(n).fill(0);
+      const dfsFallback = (idx: number, currEffort: number, currS: number) => {
+        if (idx === n) {
+          const map: Record<string, { credits: number; points: number }> = {};
+          for (const [k, v] of Object.entries(baseMap)) {
+            map[k] = { credits: v.credits, points: v.points };
+          }
+          for (let i = 0; i < n; i++) {
+            const oc = openCourses[i];
+            const gk = openGroupKeys[i];
+            const opt = gradeOptions[chosen[i]];
+            const prior = countedByGroupKey[gk];
+            if (prior) {
+              map[gk] = {
+                credits: prior.credits,
+                points: Math.max(prior.points, opt.points),
+              };
+            } else {
+              map[gk] = {
+                credits: oc.credits,
+                points: opt.points,
+              };
+            }
+          }
+          let credits = 0;
+          let weighted = 0;
+          for (const item of Object.values(map)) {
+            credits += item.credits;
+            weighted += item.credits * item.points;
+          }
+          if (credits > 0) {
+            tryInsertPlan(chosen, currEffort, currS, weighted / credits);
+          }
+          return;
+        }
+        for (let gIdx = 0; gIdx < gradeOptions.length; gIdx++) {
+          chosen[idx] = gIdx;
+          const opt = gradeOptions[gIdx];
+          dfsFallback(
+            idx + 1,
+            currEffort + openCourses[idx].credits * opt.points,
+            currS + (opt.grade === 'S' ? 1 : 0)
+          );
+        }
+      };
+      dfsFallback(0, 0, 0);
+    }
+
+    for (const p of topPlans) {
+      suggestedPlans.push({
+        assignments: p.indices.map((gIdx, i) => ({
+          courseId: openCourses[i].courseId,
+          name: openCourses[i].name,
+          credits: openCourses[i].credits,
+          grade: gradeOptions[gIdx].grade,
+          points: gradeOptions[gIdx].points,
+          isRetake: openCourses[i].isRetake,
+        })),
+        totalOpenWeightedPoints: p.effort,
+        sCount: p.sCount,
+        resultingCgpa: p.resultingCgpa,
+      });
+    }
+  }
+
+  return {
+    status,
+    neededAvg,
+    nearestGradesLabel,
+    openCourses,
+    openCredits,
+    lockedCount,
+    lockedOnlyCgpa,
+    lockedOnlyReachesTarget,
+    suggestedPlans,
+  };
+}
+
+
