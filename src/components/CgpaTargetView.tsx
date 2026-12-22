@@ -1,8 +1,14 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSaveStatus } from '../context/SaveStatusContext';
-import { updateUserCgpaSettings, updateUserTermTargetCgpa } from '../lib/firestoreService';
+import {
+  subscribeCgpaPlanner,
+  updateCgpaPlannerFinalTarget,
+  updateCgpaPlannerTermTarget,
+  updateUserTotalCredits,
+} from '../lib/firestoreService';
 import {
   CalendarTerm,
+  CgpaPlannerDoc,
   CourseCatalogItem,
   FinalGrade,
   GradingConfig,
@@ -59,31 +65,78 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
 }) => {
   const { triggerSaving, triggerSaved, triggerError } = useSaveStatus();
 
-  const savedTargetCgpa =
+  // Private planner doc: users/{uid}/private/cgpaPlanner
+  const [plannerDoc, setPlannerDoc] = useState<CgpaPlannerDoc | null>(null);
+  const [plannerLoaded, setPlannerLoaded] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!uid) return;
+    setPlannerLoaded(false);
+    const unsub = subscribeCgpaPlanner(uid, (data) => {
+      setPlannerDoc(data);
+      setPlannerLoaded(true);
+    });
+    return () => unsub();
+  }, [uid]);
+
+  const legacyTargetCgpa =
     typeof userProfile?.targetCgpa === 'number' && !Number.isNaN(userProfile.targetCgpa)
       ? userProfile.targetCgpa
-      : 8.5;
+      : null;
+
+  const savedFinalTargetCgpa =
+    typeof plannerDoc?.finalTargetCgpa === 'number' && !Number.isNaN(plannerDoc.finalTargetCgpa)
+      ? plannerDoc.finalTargetCgpa
+      : legacyTargetCgpa !== null
+        ? legacyTargetCgpa
+        : 8.5;
+
+  const activeTermId = activeTerm?.termId ?? null;
   const savedTermTargetCgpa =
-    typeof userProfile?.termTargetCgpa === 'number' && !Number.isNaN(userProfile.termTargetCgpa)
-      ? userProfile.termTargetCgpa
-      : savedTargetCgpa;
+    activeTermId !== null &&
+    plannerDoc?.termId === activeTermId &&
+    typeof plannerDoc?.termTargetCgpa === 'number' &&
+    !Number.isNaN(plannerDoc.termTargetCgpa)
+      ? plannerDoc.termTargetCgpa
+      : null;
+
   const savedTotalCredits =
     typeof userProfile?.totalCredits === 'number' && !Number.isNaN(userProfile.totalCredits)
       ? userProfile.totalCredits
       : 142;
 
-  const [targetCgpaInput, setTargetCgpaInput] = useState<string>(String(savedTargetCgpa));
-  const [termTargetCgpaInput, setTermTargetCgpaInput] = useState<string>(String(savedTermTargetCgpa));
+  // One-time migration: preserve existing users/{uid}.targetCgpa as finalTargetCgpa in private/cgpaPlanner
+  const migratedFinalTargetRef = useRef(false);
+  useEffect(() => {
+    if (!uid || !plannerLoaded || migratedFinalTargetRef.current) return;
+    if (
+      (plannerDoc === null || plannerDoc.finalTargetCgpa === undefined) &&
+      legacyTargetCgpa !== null
+    ) {
+      migratedFinalTargetRef.current = true;
+      const clamped = Number(Math.max(0, Math.min(10, legacyTargetCgpa)).toFixed(2));
+      updateCgpaPlannerFinalTarget(uid, clamped).catch((err) => {
+        console.error('Failed to migrate existing target CGPA to private planner doc:', err);
+      });
+    }
+  }, [uid, plannerLoaded, plannerDoc, legacyTargetCgpa]);
+
+  const [finalTargetCgpaInput, setFinalTargetCgpaInput] = useState<string>(
+    String(savedFinalTargetCgpa)
+  );
+  const [termTargetCgpaInput, setTermTargetCgpaInput] = useState<string>(
+    savedTermTargetCgpa !== null ? String(savedTermTargetCgpa) : ''
+  );
   const [totalCreditsInput, setTotalCreditsInput] = useState<string>(String(savedTotalCredits));
 
-  // Sync local input state when profile updates externally
+  // Sync local input state when saved values change
   useEffect(() => {
-    setTargetCgpaInput(String(savedTargetCgpa));
-  }, [savedTargetCgpa]);
+    setFinalTargetCgpaInput(String(savedFinalTargetCgpa));
+  }, [savedFinalTargetCgpa]);
 
   useEffect(() => {
-    setTermTargetCgpaInput(String(savedTermTargetCgpa));
-  }, [savedTermTargetCgpa]);
+    setTermTargetCgpaInput(savedTermTargetCgpa !== null ? String(savedTermTargetCgpa) : '');
+  }, [activeTermId, savedTermTargetCgpa]);
 
   useEffect(() => {
     setTotalCreditsInput(String(savedTotalCredits));
@@ -98,19 +151,21 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
   // Reset expected grades when active term switches
   useEffect(() => {
     setExpectedGrades({});
-  }, [activeTerm?.termId]);
+  }, [activeTermId]);
 
-  const parsedTargetCgpa = useMemo(() => {
-    const n = parseFloat(targetCgpaInput);
-    if (Number.isNaN(n)) return savedTargetCgpa;
+  const parsedFinalTargetCgpa = useMemo(() => {
+    const n = parseFloat(finalTargetCgpaInput);
+    if (Number.isNaN(n)) return savedFinalTargetCgpa;
     return Math.max(0, Math.min(10, n));
-  }, [targetCgpaInput, savedTargetCgpa]);
+  }, [finalTargetCgpaInput, savedFinalTargetCgpa]);
 
   const parsedTermTargetCgpa = useMemo(() => {
-    const n = parseFloat(termTargetCgpaInput);
-    if (Number.isNaN(n)) return savedTermTargetCgpa;
+    const trimmed = termTargetCgpaInput.trim();
+    if (!trimmed) return null;
+    const n = parseFloat(trimmed);
+    if (Number.isNaN(n)) return null;
     return Math.max(0, Math.min(10, n));
-  }, [termTargetCgpaInput, savedTermTargetCgpa]);
+  }, [termTargetCgpaInput]);
 
   const parsedTotalCredits = useMemo(() => {
     const n = parseFloat(totalCreditsInput);
@@ -118,29 +173,47 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
     return Math.max(1, Math.min(500, Math.round(n)));
   }, [totalCreditsInput, savedTotalCredits]);
 
-  // Debounced auto-save for Target CGPA & Total Credits
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Debounced auto-save for Final CGPA goal, Total Credits, and Active-Term Target CGPA (all independent)
+  const finalTargetDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const creditsDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const termTargetDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const persistSettings = async (nextTarget: number, nextCredits: number) => {
+
+  // Cancel any pending term-target save when switching terms so it never lands under the wrong termId
+  useEffect(() => {
+    return () => {
+      if (termTargetDebounceRef.current) clearTimeout(termTargetDebounceRef.current);
+    };
+  }, [activeTermId]);
+
+  const persistFinalTarget = async (nextFinalTarget: number) => {
     if (!uid) return;
     triggerSaving();
     try {
-      await updateUserCgpaSettings(uid, {
-        targetCgpa: nextTarget,
-        totalCredits: nextCredits,
-      });
+      await updateCgpaPlannerFinalTarget(uid, nextFinalTarget);
       triggerSaved();
     } catch (err) {
-      triggerError('Failed to save target settings');
+      triggerError('Failed to save final CGPA goal');
       console.error(err);
     }
   };
 
-  const persistTermTarget = async (nextTermTarget: number) => {
+  const persistTotalCredits = async (nextCredits: number) => {
     if (!uid) return;
     triggerSaving();
     try {
-      await updateUserTermTargetCgpa(uid, nextTermTarget);
+      await updateUserTotalCredits(uid, nextCredits);
+      triggerSaved();
+    } catch (err) {
+      triggerError('Failed to save total credits');
+      console.error(err);
+    }
+  };
+
+  const persistTermTarget = async (nextTermTarget: number | null, targetTermId: string) => {
+    if (!uid || !targetTermId) return;
+    triggerSaving();
+    try {
+      await updateCgpaPlannerTermTarget(uid, nextTermTarget, targetTermId);
       triggerSaved();
     } catch (err) {
       triggerError('Failed to save this term target CGPA');
@@ -148,44 +221,70 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
     }
   };
 
-  const schedulePersistSettings = (rawTarget: string, rawCredits: string) => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
+  const schedulePersistFinalTarget = (rawFinalTarget: string) => {
+    if (finalTargetDebounceRef.current) clearTimeout(finalTargetDebounceRef.current);
 
-    const t = parseFloat(rawTarget);
-    const c = parseFloat(rawCredits);
-    if (Number.isNaN(t) || t < 0 || t > 10 || Number.isNaN(c) || c <= 0) {
+    const t = parseFloat(rawFinalTarget);
+    if (Number.isNaN(t) || t < 0 || t > 10) {
       return;
     }
 
     const clampedTarget = Number(Math.max(0, Math.min(10, t)).toFixed(2));
-    const clampedCredits = Math.max(1, Math.min(500, Math.round(c)));
+    finalTargetDebounceRef.current = setTimeout(() => {
+      if (clampedTarget !== savedFinalTargetCgpa || plannerDoc?.finalTargetCgpa === undefined) {
+        persistFinalTarget(clampedTarget);
+      }
+    }, 650);
+  };
 
-    debounceRef.current = setTimeout(() => {
-      if (clampedTarget !== savedTargetCgpa || clampedCredits !== savedTotalCredits) {
-        persistSettings(clampedTarget, clampedCredits);
+  const schedulePersistTotalCredits = (rawCredits: string) => {
+    if (creditsDebounceRef.current) clearTimeout(creditsDebounceRef.current);
+
+    const c = parseFloat(rawCredits);
+    if (Number.isNaN(c) || c <= 0) {
+      return;
+    }
+
+    const clampedCredits = Math.max(1, Math.min(500, Math.round(c)));
+    creditsDebounceRef.current = setTimeout(() => {
+      if (clampedCredits !== savedTotalCredits) {
+        persistTotalCredits(clampedCredits);
       }
     }, 650);
   };
 
   const schedulePersistTermTarget = (rawTermTarget: string) => {
     if (termTargetDebounceRef.current) clearTimeout(termTargetDebounceRef.current);
+    if (!activeTermId) return;
 
-    const t = parseFloat(rawTermTarget);
+    const trimmed = rawTermTarget.trim();
+    if (!trimmed) {
+      termTargetDebounceRef.current = setTimeout(() => {
+        if (savedTermTargetCgpa !== null) {
+          persistTermTarget(null, activeTermId);
+        }
+      }, 650);
+      return;
+    }
+
+    const t = parseFloat(trimmed);
     if (Number.isNaN(t) || t < 0 || t > 10) {
       return;
     }
 
     const clampedTarget = Number(Math.max(0, Math.min(10, t)).toFixed(2));
+    const currentTermId = activeTermId;
     termTargetDebounceRef.current = setTimeout(() => {
-      if (clampedTarget !== savedTermTargetCgpa) {
-        persistTermTarget(clampedTarget);
+      if (clampedTarget !== savedTermTargetCgpa || plannerDoc?.termId !== currentTermId) {
+        persistTermTarget(clampedTarget, currentTermId);
       }
     }, 650);
   };
 
   useEffect(() => {
     return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
+      if (finalTargetDebounceRef.current) clearTimeout(finalTargetDebounceRef.current);
+      if (creditsDebounceRef.current) clearTimeout(creditsDebounceRef.current);
       if (termTargetDebounceRef.current) clearTimeout(termTargetDebounceRef.current);
     };
   }, []);
@@ -206,14 +305,14 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
   const targetPlanner = useMemo(
     () =>
       computeTargetPlanner({
-        targetCgpa: parsedTargetCgpa,
+        targetCgpa: parsedFinalTargetCgpa,
         totalCredits: parsedTotalCredits,
         countedCredits: cgpaSummary.countedCredits,
         countedWeightedPoints: cgpaSummary.countedWeightedPoints,
         gradingConfig,
       }),
     [
-      parsedTargetCgpa,
+      parsedFinalTargetCgpa,
       parsedTotalCredits,
       cgpaSummary.countedCredits,
       cgpaSummary.countedWeightedPoints,
@@ -250,53 +349,62 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
   const sPoints = Number(gradingConfig.grades.S?.points ?? 10);
   const ePoints = Number(gradingConfig.grades.E?.points ?? 4);
 
-  const requiredTermResult = useMemo(
-    () =>
-      computeRequiredTermGpa({
-        countedByGroupKey: cgpaSummary.countedByGroupKey,
-        currentCgpa: cgpaSummary.currentCgpa,
-        activeCourses: visibleActiveCourses,
-        targetCgpa: parsedTermTargetCgpa,
-        catalog,
-        gradingConfig,
-      }),
-    [
-      cgpaSummary.countedByGroupKey,
-      cgpaSummary.currentCgpa,
-      visibleActiveCourses,
-      parsedTermTargetCgpa,
-      catalog,
-      gradingConfig,
-    ]
+  const activeTermCredits = useMemo(
+    () => whatIf.details.reduce((sum, row) => sum + row.credits, 0),
+    [whatIf.details]
   );
 
-  const lockedGradesPlan = useMemo(
-    () =>
-      computeLockedGradesPlan({
-        countedByGroupKey: cgpaSummary.countedByGroupKey,
-        activeCourses: visibleActiveCourses,
-        expectedGrades,
-        targetCgpa: parsedTermTargetCgpa,
-        catalog,
-        gradingConfig,
-      }),
-    [
-      cgpaSummary.countedByGroupKey,
-      visibleActiveCourses,
-      expectedGrades,
-      parsedTermTargetCgpa,
+  const activeTermRetakeCount = useMemo(
+    () => whatIf.details.filter((row) => row.isRetake).length,
+    [whatIf.details]
+  );
+
+  const requiredTermResult = useMemo(() => {
+    if (parsedTermTargetCgpa === null) return null;
+    return computeRequiredTermGpa({
+      countedByGroupKey: cgpaSummary.countedByGroupKey,
+      currentCgpa: cgpaSummary.currentCgpa,
+      activeCourses: visibleActiveCourses,
+      targetCgpa: parsedTermTargetCgpa,
       catalog,
       gradingConfig,
-    ]
-  );
+    });
+  }, [
+    cgpaSummary.countedByGroupKey,
+    cgpaSummary.currentCgpa,
+    visibleActiveCourses,
+    parsedTermTargetCgpa,
+    catalog,
+    gradingConfig,
+  ]);
+
+  const lockedGradesPlan = useMemo(() => {
+    if (parsedTermTargetCgpa === null) return null;
+    return computeLockedGradesPlan({
+      countedByGroupKey: cgpaSummary.countedByGroupKey,
+      activeCourses: visibleActiveCourses,
+      expectedGrades,
+      targetCgpa: parsedTermTargetCgpa,
+      catalog,
+      gradingConfig,
+    });
+  }, [
+    cgpaSummary.countedByGroupKey,
+    visibleActiveCourses,
+    expectedGrades,
+    parsedTermTargetCgpa,
+    catalog,
+    gradingConfig,
+  ]);
 
   const openCourseNamesSummary = useMemo(() => {
+    if (!lockedGradesPlan) return '';
     const names = lockedGradesPlan.openCourses.map((c) => c.name);
     if (names.length === 0) return '';
     if (names.length === 1) return names[0];
     if (names.length === 2) return `${names[0]} and ${names[1]}`;
     return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
-  }, [lockedGradesPlan.openCourses]);
+  }, [lockedGradesPlan]);
 
   const parsedExpectedTermGpa = useMemo(() => {
     const n = parseFloat(expectedTermGpaInput);
@@ -460,13 +568,13 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
           <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
             Target Settings
           </div>
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-2 gap-2.5 items-start">
             <div>
               <label
                 htmlFor="cgpa-target-input"
                 className="text-[10px] font-medium text-zinc-500 dark:text-zinc-400 block mb-1"
               >
-                Target CGPA
+                Final CGPA goal
               </label>
               <input
                 id="cgpa-target-input"
@@ -474,13 +582,16 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
                 min={0}
                 max={10}
                 step={0.05}
-                value={targetCgpaInput}
+                value={finalTargetCgpaInput}
                 onChange={(e) => {
-                  setTargetCgpaInput(e.target.value);
-                  schedulePersistSettings(e.target.value, totalCreditsInput);
+                  setFinalTargetCgpaInput(e.target.value);
+                  schedulePersistFinalTarget(e.target.value);
                 }}
                 className="w-full px-2.5 py-1.5 text-sm font-bold tabular-nums rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-500"
               />
+              <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-1 leading-tight">
+                CGPA after all {parsedTotalCredits} credits
+              </p>
             </div>
             <div>
               <label
@@ -498,7 +609,7 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
                 value={totalCreditsInput}
                 onChange={(e) => {
                   setTotalCreditsInput(e.target.value);
-                  schedulePersistSettings(targetCgpaInput, e.target.value);
+                  schedulePersistTotalCredits(e.target.value);
                 }}
                 className="w-full px-2.5 py-1.5 text-sm font-bold tabular-nums rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-500"
               />
@@ -555,11 +666,11 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
             </div>
             <div className="sm:mt-0.5 flex items-baseline gap-2">
               <span className="text-xl font-bold text-zinc-900 dark:text-zinc-100 tabular-nums">
-                {requiredTermResult.activeTermCredits}
+                {activeTermCredits}
               </span>
-              {requiredTermResult.retakeCount > 0 && (
+              {activeTermRetakeCount > 0 && (
                 <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
-                  ({requiredTermResult.retakeCount} retake{requiredTermResult.retakeCount === 1 ? '' : 's'})
+                  ({activeTermRetakeCount} retake{activeTermRetakeCount === 1 ? '' : 's'})
                 </span>
               )}
             </div>
@@ -585,7 +696,7 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
                   htmlFor="this-term-target-cgpa-input"
                   className="text-xs font-medium text-zinc-600 dark:text-zinc-400 block mb-1.5"
                 >
-                  Target CGPA after this term
+                  CGPA I want after this term
                 </label>
                 <input
                   id="this-term-target-cgpa-input"
@@ -593,17 +704,25 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
                   min={0}
                   max={10}
                   step={0.01}
+                  placeholder="e.g. 8.00"
                   value={termTargetCgpaInput}
                   onChange={(e) => {
                     setTermTargetCgpaInput(e.target.value);
                     schedulePersistTermTarget(e.target.value);
                   }}
-                  className="w-full sm:w-44 px-3 py-2 text-sm font-bold tabular-nums rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 focus:outline-hidden focus:ring-2 focus:ring-zinc-500"
+                  className="w-full sm:w-44 px-3 py-2 text-sm font-bold tabular-nums rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 placeholder:font-normal focus:outline-hidden focus:ring-2 focus:ring-zinc-500"
                 />
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1.5">
+                  Milestone for this term only
+                </p>
               </div>
 
               <div className="p-4 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-1.5">
-                {requiredTermResult.status === 'secured' ? (
+                {parsedTermTargetCgpa === null || !requiredTermResult ? (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Enter a CGPA target above to see the required term GPA.
+                  </p>
+                ) : requiredTermResult.status === 'secured' ? (
                   <>
                     <div className="text-base font-bold text-emerald-600 dark:text-emerald-400">
                       Already secured
@@ -782,7 +901,7 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
               </h2>
             </div>
             <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 tabular-nums">
-              Target: {parsedTargetCgpa.toFixed(2)}
+              Target: {parsedFinalTargetCgpa.toFixed(2)}
             </span>
           </div>
 
@@ -802,7 +921,7 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
                   Not reachable with the current credits
                 </div>
                 <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                  Reaching {parsedTargetCgpa.toFixed(2)} would require an average of{' '}
+                  Reaching {parsedFinalTargetCgpa.toFixed(2)} would require an average of{' '}
                   <span className="font-semibold tabular-nums">
                     {targetPlanner.neededAvg?.toFixed(2)}
                   </span>{' '}
@@ -817,7 +936,7 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
                 </div>
                 <p className="text-xs text-zinc-600 dark:text-zinc-400">
                   Even earning the lowest passing grade ({targetPlanner.lowestPassingPoints} pts) across your remaining{' '}
-                  {cgpaSummary.remainingCredits} credits keeps you at or above {parsedTargetCgpa.toFixed(2)}.
+                  {cgpaSummary.remainingCredits} credits keeps you at or above {parsedFinalTargetCgpa.toFixed(2)}.
                 </p>
               </>
             ) : (
@@ -1006,16 +1125,22 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
                   <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
                     Target plan
                   </div>
-                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
-                    Target: {parsedTermTargetCgpa.toFixed(2)}
-                    {requiredTermResult.requiredTermGpa !== null &&
-                    requiredTermResult.status === 'ok'
-                      ? ` · Term GPA needed: ${requiredTermResult.requiredTermGpa.toFixed(2)}`
-                      : ''}
-                  </div>
+                  {parsedTermTargetCgpa !== null && requiredTermResult && (
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                      Target: {parsedTermTargetCgpa.toFixed(2)}
+                      {requiredTermResult.requiredTermGpa !== null &&
+                      requiredTermResult.status === 'ok'
+                        ? ` · Term GPA needed: ${requiredTermResult.requiredTermGpa.toFixed(2)}`
+                        : ''}
+                    </div>
+                  )}
                 </div>
 
-                {lockedGradesPlan.status === 'all_locked' ? (
+                {parsedTermTargetCgpa === null || !lockedGradesPlan ? (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Enter &ldquo;CGPA I want after this term&rdquo; above to build a target plan.
+                  </p>
+                ) : lockedGradesPlan.status === 'all_locked' ? (
                   <div className="space-y-1">
                     <div
                       className={`text-xs font-semibold ${
@@ -1070,8 +1195,10 @@ export const CgpaTargetView: React.FC<CgpaTargetViewProps> = ({
                   </div>
                 )}
 
-                {/* Suggested grade plans (hidden when no open courses or unreachable) */}
-                {lockedGradesPlan.openCourses.length > 0 &&
+                {/* Suggested grade plans (hidden when empty target, no open courses, or unreachable) */}
+                {parsedTermTargetCgpa !== null &&
+                  lockedGradesPlan &&
+                  lockedGradesPlan.openCourses.length > 0 &&
                   lockedGradesPlan.status !== 'unreachable' &&
                   lockedGradesPlan.suggestedPlans.length > 0 && (
                     <div className="pt-2.5 border-t border-zinc-200/80 dark:border-zinc-700/70 space-y-2">

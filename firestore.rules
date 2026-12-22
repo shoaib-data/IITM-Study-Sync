@@ -72,6 +72,14 @@ service cloud.firestore {
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
+    function isValidCgpaPlanner(data) {
+      return data.keys().hasOnly(['finalTargetCgpa', 'termTargetCgpa', 'termId', 'updatedAt']) &&
+        (!('finalTargetCgpa' in data) || (data.finalTargetCgpa is number && data.finalTargetCgpa >= 0 && data.finalTargetCgpa <= 10)) &&
+        (!('termTargetCgpa' in data) || data.termTargetCgpa == null || (data.termTargetCgpa is number && data.termTargetCgpa >= 0 && data.termTargetCgpa <= 10)) &&
+        (!('termId' in data) || data.termId == null || (data.termId is string && data.termId.size() <= 64)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
     // Default deny all
     match /{document=**} {
       allow read, write: if false;
@@ -130,6 +138,13 @@ service cloud.firestore {
           slotId.size() > 0 &&
           slotId.size() <= 128 &&
           isValidTimetableSlot(request.resource.data);
+        allow delete: if isUser(uid);
+      }
+
+      // Subcollection: private (CGPA planner targets) - strictly owner-only. Friends and admin cannot read or write.
+      match /private/cgpaPlanner {
+        allow read: if isUser(uid);
+        allow create, update: if isUser(uid) && isValidCgpaPlanner(request.resource.data);
         allow delete: if isUser(uid);
       }
     }

@@ -254,6 +254,17 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["grades"]
+    },
+    "CgpaPlanner": {
+      "title": "CgpaPlanner",
+      "description": "Private per-user CGPA planner targets separating persistent final goal from active-term milestone",
+      "type": "object",
+      "properties": {
+        "finalTargetCgpa": { "type": "number", "description": "Persistent final CGPA goal across all degree credits (0 to 10)" },
+        "termTargetCgpa": { "type": "number", "description": "Milestone CGPA target after the active term only (0 to 10)" },
+        "termId": { "type": "string", "maxLength": 64, "description": "Active term ID that termTargetCgpa belongs to" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      }
     }
   },
   "firestore": {
@@ -276,6 +287,10 @@
     "/users/{uid}/timetableSlots/{slotId}": {
       "schema": { "$ref": "#/entities/TimetableSlot" },
       "description": "Private student daily timetable slots that persist across terms"
+    },
+    "/users/{uid}/private/cgpaPlanner": {
+      "schema": { "$ref": "#/entities/CgpaPlanner" },
+      "description": "Private student CGPA planner target settings (finalTargetCgpa persists; termTargetCgpa scoped to termId)"
     },
     "/resources/{resourceId}": {
       "schema": { "$ref": "#/entities/Resource" },

@@ -32,6 +32,7 @@ import {
   StickyNote,
   TimetableSlot,
   GradingConfig,
+  CgpaPlannerDoc,
 } from '../types';
 import { INITIAL_COURSE_CATALOG, INITIAL_CALENDAR_TERMS, COURSE_COLORS, DEFAULT_GRADING_CONFIG } from './constants';
 
@@ -248,18 +249,85 @@ export async function updateUserCgpaSettings(
   }
 }
 
-export async function updateUserTermTargetCgpa(
+export async function updateUserTotalCredits(
   uid: string,
-  termTargetCgpa: number
+  totalCredits: number
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
     await updateDoc(doc(db, 'users', uid), removeUndefinedFields({
-      termTargetCgpa,
+      totalCredits,
       updatedAt: new Date().toISOString(),
     }));
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+    throw err;
+  }
+}
+
+// --- Private CGPA Planner (users/{uid}/private/cgpaPlanner) ---
+
+export function subscribeCgpaPlanner(
+  uid: string,
+  callback: (data: CgpaPlannerDoc | null) => void
+) {
+  const path = `users/${uid}/private/cgpaPlanner`;
+  return onSnapshot(
+    doc(db, 'users', uid, 'private', 'cgpaPlanner'),
+    (snap) => {
+      if (snap.exists()) {
+        callback(snap.data() as CgpaPlannerDoc);
+      } else {
+        callback(null);
+      }
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.GET, path);
+    }
+  );
+}
+
+export async function updateCgpaPlannerFinalTarget(
+  uid: string,
+  finalTargetCgpa: number
+): Promise<void> {
+  const path = `users/${uid}/private/cgpaPlanner`;
+  try {
+    await setDoc(
+      doc(db, 'users', uid, 'private', 'cgpaPlanner'),
+      {
+        finalTargetCgpa: Number(Math.max(0, Math.min(10, finalTargetCgpa)).toFixed(2)),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    throw err;
+  }
+}
+
+export async function updateCgpaPlannerTermTarget(
+  uid: string,
+  termTargetCgpa: number | null,
+  termId: string
+): Promise<void> {
+  const path = `users/${uid}/private/cgpaPlanner`;
+  try {
+    await setDoc(
+      doc(db, 'users', uid, 'private', 'cgpaPlanner'),
+      {
+        termTargetCgpa:
+          termTargetCgpa === null
+            ? null
+            : Number(Math.max(0, Math.min(10, termTargetCgpa)).toFixed(2)),
+        termId: termId.slice(0, 64),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
     throw err;
   }
 }

@@ -21,6 +21,13 @@ export interface UserProfile {
   updatedAt?: string;
 }
 
+export interface CgpaPlannerDoc {
+  finalTargetCgpa?: number;
+  termTargetCgpa?: number | null;
+  termId?: string | null;
+  updatedAt?: string;
+}
+
 export type AssessmentType = 'exam' | 'project';
 
 export interface ExamComponents {
