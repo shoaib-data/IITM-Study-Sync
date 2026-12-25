@@ -49,10 +49,7 @@ export async function signInWithGoogle(): Promise<User> {
   try {
     const result = await signInWithPopup(auth, googleProvider);
     return result.user;
-  } catch (error: any) {
-    if (error?.code === 'auth/popup-blocked') {
-      alert('Sign-in popup was blocked by your browser. Please allow popups or open this application in a new tab.');
-    }
+  } catch (error) {
     throw error;
   }
 }

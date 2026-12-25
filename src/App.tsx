@@ -82,7 +82,25 @@ function AppContent() {
       await signIn();
     } catch (err: any) {
       console.error('Sign in error:', err);
-      setSignInError(err?.message || 'Sign in failed. Please try again.');
+      const code = err?.code;
+      if (code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (code === 'auth/popup-closed-by-user') {
+        setSignInError(
+          'Sign-in popup was closed before completing. Please try again and allow popups for this site.'
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setSignInError(
+          'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.'
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        setSignInError(
+          'This domain is not authorized for Google Sign-In in Firebase Authentication settings.'
+        );
+      } else {
+        setSignInError(err?.message || 'Sign in failed. Please try again.');
+      }
     } finally {
       setSignInLoading(false);
     }

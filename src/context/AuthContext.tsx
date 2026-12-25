@@ -82,15 +82,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const handleSignIn = async () => {
     try {
-      setLoading(true);
       const user = await signInWithGoogle();
       const profile = await ensureUserProfile(user);
       setUserProfile(profile);
     } catch (err) {
       console.error('Sign-in failed:', err);
       throw err;
-    } finally {
-      setLoading(false);
     }
   };
 
